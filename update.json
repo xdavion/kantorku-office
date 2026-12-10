@@ -1,0 +1,6 @@
+{
+  "versionCode": 5,
+  "versionName": "1.1.1",
+  "apkUrl": "https://github.com/mahzumirizal-lab/kantorku-office/releases/latest/download/KantorKu-Office-v1.1.1.apk",
+  "changelog": "Integrasi default Auto-Update ke GitHub Releases mahzumirizal-lab/kantorku-office."
+}

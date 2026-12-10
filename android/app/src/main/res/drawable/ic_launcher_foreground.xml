@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Three overlapping Office cards: Blue Word, Emerald Excel, Orange PPT -->
+    <path
+        android:fillColor="#2563EB"
+        android:pathData="M24,30C24,26.7 26.7,24 30,24L54,24C57.3,24 60,26.7 60,30L60,72C60,75.3 57.3,78 54,78L30,78C26.7,78 24,75.3 24,72Z" />
+    <path
+        android:fillColor="#059669"
+        android:pathData="M36,36C36,32.7 38.7,30 42,30L68,30C71.3,30 74,32.7 74,36L74,78C74,81.3 71.3,84 68,84L42,84C38.7,84 36,81.3 36,78Z" />
+    <path
+        android:fillColor="#EA580C"
+        android:pathData="M48,42C48,38.7 50.7,36 54,36L78,36C81.3,36 84,38.7 84,42L84,78C84,81.3 81.3,84 78,84L54,84C50.7,84 48,81.3 48,78Z" />
+    <!-- Crisp white document lines -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M56,48h20v4h-20zM56,57h20v4h-20zM56,66h13v4h-13z" />
+</vector>
