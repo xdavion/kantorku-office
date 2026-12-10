@@ -43,7 +43,7 @@ import {
 } from './utils/templates';
 import { exportWordToBase64, importWordFromBase64 } from './engines/wordEngine';
 import { exportExcelToBase64, exportSheetToCsv, importExcelFromBase64 } from './engines/excelEngine';
-import { exportPptToBase64, importPptFromBase64 } from './engines/pptEngine';
+import { exportPptToBase64, exportPptToPdfBase64, importPptFromBase64 } from './engines/pptEngine';
 import { HomeView } from './components/HomeView';
 import { WordEditor } from './components/WordEditor';
 import { ExcelEditor } from './components/ExcelEditor';
@@ -371,6 +371,24 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleExportPptPdf = async () => {
+    if (!activeDoc?.presentation) return;
+    setSaving(true);
+    try {
+      const pdfBase64 = exportPptToPdfBase64(activeDoc.presentation);
+      const pdfName = `${activeDoc.name.replace(/\.[^.]+$/, '')}.pdf`;
+      const res = await saveToDeviceStorage(pdfName, 'application/pdf', pdfBase64);
+      if (res) {
+        showToast(`PDF tersimpan: ${res.name}`, 'success');
+      }
+    } catch (err) {
+      console.error(err);
+      showToast('Gagal menyimpan PPT sebagai PDF', 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handleShareActive = async () => {
     if (!activeDoc) return;
     setSaving(true);
@@ -471,6 +489,7 @@ export const App: React.FC = () => {
           onBack={handleBackToHome}
           onSaveLocal={() => handleSaveLocal()}
           onExportDevice={handleExportDevice}
+          onExportPdf={handleExportPptPdf}
           onShare={handleShareActive}
           onPrint={() => printDocument(activeDoc.name)}
           saving={saving}

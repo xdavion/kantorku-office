@@ -26,6 +26,7 @@ import {
   Printer,
   StickyNote,
   Palette,
+  FileDown,
 } from 'lucide-react';
 import { OpenedDocument, PresentationModel, SlideData, SlideElement } from '../types/office';
 import { uid } from '../utils/fileHelpers';
@@ -39,6 +40,7 @@ interface PptEditorProps {
   onBack: () => void;
   onSaveLocal: () => Promise<void>;
   onExportDevice: () => Promise<void>;
+  onExportPdf: () => Promise<void>;
   onShare: () => Promise<void>;
   onPrint: () => void;
   saving: boolean;
@@ -54,6 +56,7 @@ export const PptEditor: React.FC<PptEditorProps> = ({
   onBack,
   onSaveLocal,
   onExportDevice,
+  onExportPdf,
   onShare,
   onPrint,
   saving,
@@ -593,10 +596,21 @@ export const PptEditor: React.FC<PptEditorProps> = ({
                 setShowMenu(false);
                 onExportDevice();
               }}
-              className="w-full flex items-center gap-2.5 px-4 py-2.5 text-sm text-slate-700 active:bg-slate-100"
+              className="w-full min-h-[44px] flex items-center gap-2.5 px-4 py-2.5 text-sm text-slate-800 active:bg-slate-100"
             >
-              <Download className="w-4 h-4 text-orange-600" />
-              <span>Ekspor .PPTX ke HP</span>
+              <Download className="w-4 h-4 text-orange-700" aria-hidden="true" />
+              <span>Simpan sebagai .PPTX</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setShowMenu(false);
+                onExportPdf();
+              }}
+              className="w-full min-h-[44px] flex items-center gap-2.5 px-4 py-2.5 text-sm font-semibold text-slate-800 active:bg-slate-100"
+            >
+              <FileDown className="w-4 h-4 text-red-700" aria-hidden="true" />
+              <span>Simpan sebagai PDF (.pdf)</span>
             </button>
             <button
               type="button"

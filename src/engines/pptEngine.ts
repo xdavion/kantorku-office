@@ -1,5 +1,6 @@
 import JSZip from 'jszip';
 import PptxGenJS from 'pptxgenjs';
+import { jsPDF } from 'jspdf';
 import { PresentationModel, ShapeKind, SlideData, SlideElement } from '../types/office';
 import { base64ToUint8Array, uid } from '../utils/fileHelpers';
 
@@ -388,4 +389,132 @@ export async function exportPptToBase64(presentation: PresentationModel): Promis
 
   const out = await pptx.write({ outputType: 'base64' });
   return String(out);
+}
+
+function hexToRgb(hex: string | undefined, fallback: [number, number, number]): [number, number, number] {
+  if (!hex) return fallback;
+  const clean = hex.replace(/^#/, '').trim();
+  if (!/^[0-9A-Fa-f]{6}$/.test(clean)) return fallback;
+  return [
+    parseInt(clean.slice(0, 2), 16),
+    parseInt(clean.slice(2, 4), 16),
+    parseInt(clean.slice(4, 6), 16),
+  ];
+}
+
+function detectPdfImageFormat(dataUrl: string): 'PNG' | 'JPEG' | 'WEBP' {
+  const lower = dataUrl.slice(0, 40).toLowerCase();
+  if (lower.includes('image/png')) return 'PNG';
+  if (lower.includes('image/webp')) return 'WEBP';
+  return 'JPEG';
+}
+
+export function exportPptToPdfBase64(presentation: PresentationModel): string {
+  const pageW = 960;
+  const pageH = 540;
+  const pdf = new jsPDF({
+    orientation: 'landscape',
+    unit: 'pt',
+    format: [pageW, pageH],
+    compress: true,
+  });
+
+  presentation.slides.forEach((slide, slideIdx) => {
+    if (slideIdx > 0) {
+      pdf.addPage([pageW, pageH], 'landscape');
+    }
+
+    const [bgR, bgG, bgB] = hexToRgb(slide.background, [255, 255, 255]);
+    pdf.setFillColor(bgR, bgG, bgB);
+    pdf.rect(0, 0, pageW, pageH, 'F');
+
+    for (const el of slide.elements) {
+      const x = (el.x / 100) * pageW;
+      const y = (el.y / 100) * pageH;
+      const w = Math.max(16, (el.w / 100) * pageW);
+      const h = Math.max(12, (el.h / 100) * pageH);
+
+      if (el.type === 'image' && el.imageData) {
+        try {
+          const fmt = detectPdfImageFormat(el.imageData);
+          pdf.addImage(el.imageData, fmt, x, y, w, h, undefined, 'FAST');
+        } catch {
+          // Skip unsupported image encoding gracefully
+        }
+        continue;
+      }
+
+      const hasFill = Boolean(el.bg);
+      const hasStroke = Boolean(el.borderColor);
+      if (hasFill) {
+        const [fr, fg, fb] = hexToRgb(el.bg, [241, 245, 249]);
+        pdf.setFillColor(fr, fg, fb);
+      }
+      if (hasStroke) {
+        const [sr, sg, sb] = hexToRgb(el.borderColor, [148, 163, 184]);
+        pdf.setDrawColor(sr, sg, sb);
+        pdf.setLineWidth(1.5);
+      }
+
+      const drawMode = hasFill && hasStroke ? 'FD' : hasFill ? 'F' : hasStroke ? 'D' : '';
+
+      if (el.type === 'shape' && drawMode) {
+        if (el.shape === 'ellipse') {
+          pdf.ellipse(x + w / 2, y + h / 2, w / 2, h / 2, drawMode);
+        } else if (el.shape === 'roundRect') {
+          pdf.roundedRect(x, y, w, h, 14, 14, drawMode);
+        } else if (el.shape === 'triangle') {
+          pdf.triangle(x + w / 2, y, x, y + h, x + w, y + h, drawMode);
+        } else if (el.shape === 'line') {
+          pdf.line(x, y + h / 2, x + w, y + h / 2);
+        } else {
+          pdf.rect(x, y, w, h, drawMode);
+        }
+      } else if (el.type === 'text' && drawMode) {
+        pdf.roundedRect(x, y, w, h, 4, 4, drawMode);
+      }
+
+      const rawText = (el.text || '').trim();
+      if (rawText) {
+        const fontStyle =
+          el.bold && el.italic
+            ? 'bolditalic'
+            : el.bold
+              ? 'bold'
+              : el.italic
+                ? 'italic'
+                : 'normal';
+        const fontSize = Math.max(9, Math.min(72, Math.round((el.fontSize || 18) * 1.1)));
+        const [tr, tg, tb] = hexToRgb(el.color, [15, 23, 42]);
+        pdf.setFont('helvetica', fontStyle);
+        pdf.setFontSize(fontSize);
+        pdf.setTextColor(tr, tg, tb);
+
+        const pad = 8;
+        const maxTextW = Math.max(24, w - pad * 2);
+        const lines = pdf.splitTextToSize(rawText, maxTextW) as string[];
+        const lineHeight = fontSize * 1.28;
+        const align = el.align || (el.type === 'shape' ? 'center' : 'left');
+        const textX =
+          align === 'center' ? x + w / 2 : align === 'right' ? x + w - pad : x + pad;
+
+        const blockHeight = lines.length * lineHeight;
+        const startY =
+          el.type === 'shape'
+            ? y + Math.max(fontSize, (h - blockHeight) / 2 + fontSize * 0.82)
+            : y + pad + fontSize * 0.85;
+
+        lines.forEach((line, idx) => {
+          const ly = startY + idx * lineHeight;
+          if (ly <= y + h + lineHeight) {
+            pdf.text(line, textX, ly, { align });
+          }
+        });
+      }
+    }
+  });
+
+  const dataUri = pdf.output('datauristring');
+  const idx = dataUri.indexOf('base64,');
+  return idx >= 0 ? dataUri.slice(idx + 7) : dataUri;
 }
