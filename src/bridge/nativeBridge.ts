@@ -111,7 +111,7 @@ const UPDATE_SETTINGS_KEY = 'kantorku_update_settings_v1';
 const THEME_KEY = 'kantorku_theme_v1';
 
 export const DEFAULT_UPDATE_MANIFEST_URL =
-  'https://api.github.com/repos/mahzumirizal-lab/kantorku-office/releases/latest';
+  'https://api.github.com/repos/deathhc/kantorku-office/releases/latest';
 
 function readWebMetas(): StoredDocMeta[] {
   try {
@@ -153,8 +153,9 @@ export function getUpdateSettings(): UpdateSettings {
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<UpdateSettings>;
       const savedUrl = typeof parsed.manifestUrl === 'string' ? parsed.manifestUrl.trim() : '';
+      const migratedUrl = savedUrl.replace('mahzumirizal-lab/kantorku-office', 'deathhc/kantorku-office');
       return {
-        manifestUrl: savedUrl || DEFAULT_UPDATE_MANIFEST_URL,
+        manifestUrl: migratedUrl || DEFAULT_UPDATE_MANIFEST_URL,
         autoCheck: parsed.autoCheck !== false,
       };
     }
