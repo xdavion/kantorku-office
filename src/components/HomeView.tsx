@@ -14,6 +14,7 @@ import {
   Sun,
   Moon,
   Download,
+  ArrowUpDown,
 } from 'lucide-react';
 import { DocKind, StoredDocMeta } from '../types/office';
 import { UpdateCheckResult } from '../bridge/nativeBridge';
@@ -95,6 +96,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onShareLocalDoc,
 }) => {
   const [filter, setFilter] = useState<'all' | DocKind>('all');
+  const [sortBy, setSortBy] = useState<'newest' | 'nameAsc' | 'nameDesc' | 'size'>('newest');
   const [query, setQuery] = useState('');
   const [menuDoc, setMenuDoc] = useState<StoredDocMeta | null>(null);
   const [renameTarget, setRenameTarget] = useState<StoredDocMeta | null>(null);
@@ -103,12 +105,27 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
   const filteredDocs = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return docs.filter((d) => {
+    const list = docs.filter((d) => {
       if (filter !== 'all' && d.kind !== filter) return false;
       if (q && !d.name.toLowerCase().includes(q)) return false;
       return true;
     });
-  }, [docs, filter, query]);
+    return [...list].sort((a, b) => {
+      if (sortBy === 'nameAsc') return a.name.localeCompare(b.name, 'id', { numeric: true });
+      if (sortBy === 'nameDesc') return b.name.localeCompare(a.name, 'id', { numeric: true });
+      if (sortBy === 'size') return b.size - a.size;
+      return b.updatedAt - a.updatedAt;
+    });
+  }, [docs, filter, query, sortBy]);
+
+  const cycleSort = () => {
+    setSortBy((prev) =>
+      prev === 'newest' ? 'nameAsc' : prev === 'nameAsc' ? 'nameDesc' : prev === 'nameDesc' ? 'size' : 'newest'
+    );
+  };
+
+  const sortLabel =
+    sortBy === 'newest' ? 'Terbaru' : sortBy === 'nameAsc' ? 'Nama A-Z' : sortBy === 'nameDesc' ? 'Nama Z-A' : 'Ukuran';
 
   const startRename = (doc: StoredDocMeta) => {
     setMenuDoc(null);
@@ -318,21 +335,38 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
         {/* Documents List */}
         <section aria-labelledby="recent-heading" className="pb-8">
-          <div className="flex items-center justify-between mb-2.5">
+          <div className="flex items-center justify-between mb-2.5 gap-2">
             <h2 id="recent-heading" className={`text-xs font-bold uppercase tracking-wider ${muted}`}>
               Dokumen di Aplikasi
             </h2>
-            {docs.length === 0 && !loading && (
-              <button
-                type="button"
-                onClick={() => onCreateDoc('word', true)}
-                className={`min-h-[36px] px-2.5 rounded-lg text-xs font-bold ${
-                  dark ? 'text-blue-300 active:bg-slate-800' : 'text-blue-700 active:bg-blue-50'
-                }`}
-              >
-                Buat Dokumen Contoh
-              </button>
-            )}
+            <div className="flex items-center gap-1.5">
+              {docs.length > 1 && (
+                <button
+                  type="button"
+                  onClick={cycleSort}
+                  aria-label={`Urutkan dokumen, saat ini ${sortLabel}`}
+                  className={`min-h-[36px] px-2.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5 ${
+                    dark
+                      ? 'bg-slate-900 border-slate-700 text-slate-200 active:bg-slate-800'
+                      : 'bg-white border-slate-300 text-slate-700 active:bg-slate-100'
+                  }`}
+                >
+                  <ArrowUpDown className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{sortLabel}</span>
+                </button>
+              )}
+              {docs.length === 0 && !loading && (
+                <button
+                  type="button"
+                  onClick={() => onCreateDoc('word', true)}
+                  className={`min-h-[36px] px-2.5 rounded-lg text-xs font-bold ${
+                    dark ? 'text-blue-300 active:bg-slate-800' : 'text-blue-700 active:bg-blue-50'
+                  }`}
+                >
+                  Buat Dokumen Contoh
+                </button>
+              )}
+            </div>
           </div>
 
           {loading ? (

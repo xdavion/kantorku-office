@@ -139,11 +139,42 @@ export const WordEditor: React.FC<WordEditorProps> = ({
     e.target.value = '';
   };
 
+  const findMatchCount = useMemo(() => {
+    const q = findText.trim();
+    if (!q || !editor) return 0;
+    const text = editor.getText();
+    const escaped = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return (text.match(new RegExp(escaped, 'gi')) || []).length;
+  }, [findText, doc.wordHtml, editor]);
+
+  const replaceInHtmlTextNodes = (html: string, needle: string, replacement: string, replaceAll: boolean): string => {
+    const parsed = new DOMParser().parseFromString(html, 'text/html');
+    const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const walker = document.createTreeWalker(parsed.body, NodeFilter.SHOW_TEXT);
+    let replacedOne = false;
+    let node: Node | null = walker.nextNode();
+    while (node) {
+      const val = node.nodeValue || '';
+      const regex = new RegExp(escaped, replaceAll ? 'gi' : 'i');
+      if (regex.test(val)) {
+        node.nodeValue = val.replace(regex, replacement);
+        replacedOne = true;
+        if (!replaceAll) break;
+      }
+      node = walker.nextNode();
+    }
+    return replacedOne ? parsed.body.innerHTML : html;
+  };
+
+  const handleReplaceOne = () => {
+    if (!editor || !findText.trim() || readMode) return;
+    const updated = replaceInHtmlTextNodes(editor.getHTML(), findText.trim(), replaceText, false);
+    editor.commands.setContent(updated, true);
+  };
+
   const handleReplaceAll = () => {
-    if (!editor || !findText) return;
-    const html = editor.getHTML();
-    const escaped = findText.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const updated = html.replace(new RegExp(escaped, 'gi'), replaceText);
+    if (!editor || !findText.trim() || readMode) return;
+    const updated = replaceInHtmlTextNodes(editor.getHTML(), findText.trim(), replaceText, true);
     editor.commands.setContent(updated, true);
   };
 
@@ -198,6 +229,17 @@ export const WordEditor: React.FC<WordEditorProps> = ({
             </button>
           )}
         </div>
+
+        <button
+          type="button"
+          onClick={() => setShowFind((v) => !v)}
+          aria-label="Cari dan Ganti"
+          className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+            showFind ? 'bg-white text-blue-800' : 'bg-white/15 active:bg-white/25'
+          }`}
+        >
+          <Search className="w-4 h-4" aria-hidden="true" />
+        </button>
 
         <button
           type="button"
@@ -291,35 +333,54 @@ export const WordEditor: React.FC<WordEditorProps> = ({
 
       {/* Search & Replace Bar */}
       {showFind && (
-        <div className="no-print bg-white border-b border-slate-200 px-3 py-2 flex flex-wrap items-center gap-2 shrink-0">
-          <input
-            type="text"
-            value={findText}
-            onChange={(e) => setFindText(e.target.value)}
-            placeholder="Cari teks..."
-            className="flex-1 min-w-[110px] px-2.5 py-1.5 text-xs rounded-lg border border-slate-300"
-          />
-          <input
-            type="text"
-            value={replaceText}
-            onChange={(e) => setReplaceText(e.target.value)}
-            placeholder="Ganti dengan..."
-            className="flex-1 min-w-[110px] px-2.5 py-1.5 text-xs rounded-lg border border-slate-300"
-          />
-          <button
-            type="button"
-            onClick={handleReplaceAll}
-            className="px-3 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-semibold"
-          >
-            Ganti Semua
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowFind(false)}
-            className="p-1.5 text-slate-500"
-          >
-            <X className="w-4 h-4" />
-          </button>
+        <div className="no-print bg-white border-b border-slate-200 px-3 py-2 space-y-2 shrink-0">
+          <div className="flex items-center gap-1.5">
+            <input
+              type="text"
+              value={findText}
+              onChange={(e) => setFindText(e.target.value)}
+              placeholder="Cari teks di dokumen..."
+              className="flex-1 min-w-0 h-10 px-3 text-xs rounded-xl border border-slate-300"
+            />
+            <span className="text-[11px] font-bold text-slate-600 px-1.5 shrink-0">
+              {findMatchCount} cocok
+            </span>
+            <button
+              type="button"
+              aria-label="Tutup pencarian"
+              onClick={() => setShowFind(false)}
+              className="w-9 h-9 rounded-lg text-slate-600 flex items-center justify-center"
+            >
+              <X className="w-4 h-4" aria-hidden="true" />
+            </button>
+          </div>
+          {!readMode && (
+            <div className="flex items-center gap-1.5">
+              <input
+                type="text"
+                value={replaceText}
+                onChange={(e) => setReplaceText(e.target.value)}
+                placeholder="Ganti dengan..."
+                className="flex-1 min-w-0 h-10 px-3 text-xs rounded-xl border border-slate-300"
+              />
+              <button
+                type="button"
+                disabled={findMatchCount === 0}
+                onClick={handleReplaceOne}
+                className="h-10 px-3 rounded-xl bg-slate-800 text-white text-xs font-bold disabled:opacity-35"
+              >
+                Ganti
+              </button>
+              <button
+                type="button"
+                disabled={findMatchCount === 0}
+                onClick={handleReplaceAll}
+                className="h-10 px-3 rounded-xl bg-blue-700 text-white text-xs font-bold disabled:opacity-35"
+              >
+                Semua
+              </button>
+            </div>
+          )}
         </div>
       )}
 

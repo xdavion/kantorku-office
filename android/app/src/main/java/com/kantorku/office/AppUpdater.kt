@@ -45,6 +45,36 @@ object AppUpdater {
         return major * 1_000_000L + minor * 1_000L + patch
     }
 
+    private fun fetchJsonBody(urlStr: String): Pair<Int, String?> {
+        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 10_000
+            readTimeout = 12_000
+            setRequestProperty("Accept", "application/json")
+            setRequestProperty("User-Agent", "KantorKuOffice-Android")
+        }
+        return try {
+            val code = conn.responseCode
+            val body = if (code in 200..299) {
+                conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            } else {
+                null
+            }
+            Pair(code, body)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun deriveRawFallbackUrl(apiUrl: String): String? {
+        val match = Regex("^https?://api\\.github\\.com/repos/([^/]+)/([^/]+)/releases/latest/?$", RegexOption.IGNORE_CASE)
+            .find(apiUrl.trim())
+            ?: return null
+        val owner = match.groupValues[1]
+        val repo = match.groupValues[2]
+        return "https://raw.githubusercontent.com/$owner/$repo/main/update.json"
+    }
+
     fun checkForUpdate(
         context: Context,
         manifestUrl: String,
@@ -63,16 +93,21 @@ object AppUpdater {
                     return@thread
                 }
 
-                val conn = (URL(cleanUrl).openConnection() as HttpURLConnection).apply {
-                    requestMethod = "GET"
-                    connectTimeout = 10_000
-                    readTimeout = 12_000
-                    setRequestProperty("Accept", "application/json")
-                    setRequestProperty("User-Agent", "KantorKuOffice-Android")
+                var (code, body) = fetchJsonBody(cleanUrl)
+
+                // Automatically fall back to raw.githubusercontent.com/.../update.json on GitHub API rate-limit or error
+                if (body == null) {
+                    val fallbackUrl = deriveRawFallbackUrl(cleanUrl)
+                    if (fallbackUrl != null) {
+                        val fb = fetchJsonBody(fallbackUrl)
+                        if (fb.second != null) {
+                            code = fb.first
+                            body = fb.second
+                        }
+                    }
                 }
 
-                val code = conn.responseCode
-                if (code !in 200..299) {
+                if (body == null) {
                     onComplete(
                         JSONObject().apply {
                             put("ok", false)
@@ -81,9 +116,6 @@ object AppUpdater {
                     )
                     return@thread
                 }
-
-                val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-                conn.disconnect()
 
                 val json = JSONObject(body)
                 val infoObj = JSONObject(getAppInfoJson(context))

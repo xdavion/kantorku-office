@@ -27,6 +27,7 @@ import {
   StickyNote,
   Palette,
   FileDown,
+  Search,
 } from 'lucide-react';
 import { OpenedDocument, PresentationModel, SlideData, SlideElement } from '../types/office';
 import { uid } from '../utils/fileHelpers';
@@ -73,6 +74,10 @@ export const PptEditor: React.FC<PptEditorProps> = ({
   const [showBgPicker, setShowBgPicker] = useState(false);
   const [showColorPicker, setShowColorPicker] = useState<'none' | 'text' | 'fill'>('none');
   const [showNotes, setShowNotes] = useState(false);
+  const [showFind, setShowFind] = useState(false);
+  const [findQuery, setFindQuery] = useState('');
+  const [replaceQuery, setReplaceQuery] = useState('');
+  const [matchCursor, setMatchCursor] = useState(0);
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState(doc.name);
   const [canvasWidth, setCanvasWidth] = useState(360);
@@ -336,6 +341,63 @@ export const PptEditor: React.FC<PptEditorProps> = ({
     setEditingTextElId(null);
   };
 
+  const pptMatches = React.useMemo(() => {
+    const q = findQuery.trim().toLowerCase();
+    if (!q) return [] as { slideIdx: number; elId: string }[];
+    const res: { slideIdx: number; elId: string }[] = [];
+    pres.slides.forEach((s, slideIdx) => {
+      s.elements.forEach((el) => {
+        if (el.text && el.text.toLowerCase().includes(q)) {
+          res.push({ slideIdx, elId: el.id });
+        }
+      });
+    });
+    return res;
+  }, [findQuery, pres.slides]);
+
+  const jumpPptMatch = (idx: number) => {
+    if (pptMatches.length === 0) return;
+    const safe = ((idx % pptMatches.length) + pptMatches.length) % pptMatches.length;
+    setMatchCursor(safe);
+    const target = pptMatches[safe];
+    onChangePresentation({ ...pres, activeSlideIndex: target.slideIdx });
+    setSelectedElId(target.elId);
+    setEditingTextElId(null);
+  };
+
+  const replaceCurrentPptMatch = () => {
+    if (readMode || !findQuery.trim() || pptMatches.length === 0) return;
+    const target = pptMatches[matchCursor % pptMatches.length];
+    const escaped = findQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const nextSlides = pres.slides.map((s, sIdx) =>
+      sIdx !== target.slideIdx
+        ? s
+        : {
+            ...s,
+            elements: s.elements.map((el) =>
+              el.id !== target.elId || !el.text
+                ? el
+                : { ...el, text: el.text.replace(new RegExp(escaped, 'i'), replaceQuery) }
+            ),
+          }
+    );
+    onChangePresentation({ ...pres, slides: nextSlides, activeSlideIndex: target.slideIdx });
+  };
+
+  const replaceAllPptMatches = () => {
+    if (readMode || !findQuery.trim()) return;
+    const escaped = findQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const regex = new RegExp(escaped, 'gi');
+    const nextSlides = pres.slides.map((s) => ({
+      ...s,
+      elements: s.elements.map((el) =>
+        el.text ? { ...el, text: el.text.replace(regex, replaceQuery) } : el
+      ),
+    }));
+    onChangePresentation({ ...pres, slides: nextSlides });
+    setMatchCursor(0);
+  };
+
   const renderSlideElement = (el: SlideElement, scale: number, interactive: boolean) => {
     const isSelected = interactive && selectedElId === el.id;
     const isEditingText = interactive && editingTextElId === el.id;
@@ -543,6 +605,17 @@ export const PptEditor: React.FC<PptEditorProps> = ({
 
         <button
           type="button"
+          onClick={() => setShowFind((v) => !v)}
+          aria-label="Cari dan Ganti"
+          className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+            showFind ? 'bg-white text-orange-800' : 'bg-white/15 active:bg-white/25'
+          }`}
+        >
+          <Search className="w-4 h-4" aria-hidden="true" />
+        </button>
+
+        <button
+          type="button"
           onClick={() => setPresenting(true)}
           aria-label="Presentasi"
           className="p-2 rounded-xl bg-white/20 active:bg-white/30 shrink-0"
@@ -646,6 +719,83 @@ export const PptEditor: React.FC<PptEditorProps> = ({
               <span>{showNotes ? 'Tutup Catatan' : 'Catatan Pembicara'}</span>
             </button>
           </div>
+        </div>
+      )}
+
+      {/* Find & Replace across all slides */}
+      {showFind && (
+        <div className="no-print bg-white border-b border-slate-200 px-3 py-2 space-y-2 shrink-0">
+          <div className="flex items-center gap-1.5">
+            <input
+              type="text"
+              value={findQuery}
+              onChange={(e) => {
+                setFindQuery(e.target.value);
+                setMatchCursor(0);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') jumpPptMatch(matchCursor + 1);
+              }}
+              placeholder="Cari teks di semua slide..."
+              className="flex-1 min-w-0 h-10 px-3 text-xs rounded-xl border border-slate-300"
+            />
+            <span className="text-[11px] font-bold text-slate-600 min-w-[42px] text-center">
+              {pptMatches.length > 0 ? `${(matchCursor % pptMatches.length) + 1}/${pptMatches.length}` : '0/0'}
+            </span>
+            <button
+              type="button"
+              aria-label="Hasil sebelumnya"
+              disabled={pptMatches.length === 0}
+              onClick={() => jumpPptMatch(matchCursor - 1)}
+              className="w-9 h-9 rounded-lg bg-slate-100 flex items-center justify-center disabled:opacity-35"
+            >
+              <ChevronLeft className="w-4 h-4" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              aria-label="Hasil berikutnya"
+              disabled={pptMatches.length === 0}
+              onClick={() => jumpPptMatch(matchCursor + 1)}
+              className="w-9 h-9 rounded-lg bg-slate-100 flex items-center justify-center disabled:opacity-35"
+            >
+              <ChevronRight className="w-4 h-4" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              aria-label="Tutup pencarian"
+              onClick={() => setShowFind(false)}
+              className="w-9 h-9 rounded-lg text-slate-600 flex items-center justify-center"
+            >
+              <X className="w-4 h-4" aria-hidden="true" />
+            </button>
+          </div>
+          {!readMode && (
+            <div className="flex items-center gap-1.5">
+              <input
+                type="text"
+                value={replaceQuery}
+                onChange={(e) => setReplaceQuery(e.target.value)}
+                placeholder="Ganti dengan..."
+                className="flex-1 min-w-0 h-10 px-3 text-xs rounded-xl border border-slate-300"
+              />
+              <button
+                type="button"
+                disabled={pptMatches.length === 0}
+                onClick={replaceCurrentPptMatch}
+                className="h-10 px-3 rounded-xl bg-slate-800 text-white text-xs font-bold disabled:opacity-35"
+              >
+                Ganti
+              </button>
+              <button
+                type="button"
+                disabled={pptMatches.length === 0}
+                onClick={replaceAllPptMatches}
+                className="h-10 px-3 rounded-xl bg-orange-700 text-white text-xs font-bold disabled:opacity-35"
+              >
+                Semua
+              </button>
+            </div>
+          )}
         </div>
       )}
 

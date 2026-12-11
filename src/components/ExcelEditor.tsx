@@ -20,6 +20,11 @@ import {
   Printer,
   FileSpreadsheet,
   Eraser,
+  Search,
+  ArrowUpAZ,
+  ArrowDownZA,
+  ChevronUp,
+  ChevronDown,
 } from 'lucide-react';
 import { CellStyle, OpenedDocument, SheetData, WorkbookModel } from '../types/office';
 import { colIndexToLetter, parseCellKey, toCellKey, uid } from '../utils/fileHelpers';
@@ -68,6 +73,11 @@ export const ExcelEditor: React.FC<ExcelEditorProps> = ({
   const [editingFormula, setEditingFormula] = useState(false);
   const [showMenu, setShowMenu] = useState(false);
   const [showColorBar, setShowColorBar] = useState<'none' | 'bg' | 'text'>('none');
+  const [showFind, setShowFind] = useState(false);
+  const [findQuery, setFindQuery] = useState('');
+  const [replaceQuery, setReplaceQuery] = useState('');
+  const [matchCursor, setMatchCursor] = useState(0);
+  const [sortKeepHeader, setSortKeepHeader] = useState(true);
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState(doc.name);
   const [renamingSheetIdx, setRenamingSheetIdx] = useState<number | null>(null);
@@ -167,6 +177,150 @@ export const ExcelEditor: React.FC<ExcelEditorProps> = ({
     });
   };
 
+  const sortBySelectedColumn = (direction: 'asc' | 'desc') => {
+    if (readMode) return;
+    const parsedSel = parseCellKey(selectedKey);
+    const sortCol = parsedSel ? parsedSel.col : 0;
+    const startRow = sortKeepHeader ? 1 : 0;
+
+    updateActiveSheet((sheet) => {
+      let maxUsedRow = -1;
+      let maxUsedCol = -1;
+      for (const [k, v] of Object.entries(sheet.cells)) {
+        if (!v.raw && (!v.style || Object.keys(v.style).length === 0)) continue;
+        const p = parseCellKey(k);
+        if (!p) continue;
+        if (p.row > maxUsedRow) maxUsedRow = p.row;
+        if (p.col > maxUsedCol) maxUsedCol = p.col;
+      }
+      if (maxUsedRow < startRow) return sheet;
+
+      interface RowEntry {
+        origRow: number;
+        sortVal: string | number;
+        empty: boolean;
+        cells: Record<number, typeof sheet.cells[string]>;
+      }
+
+      const entries: RowEntry[] = [];
+      for (let r = startRow; r <= maxUsedRow; r++) {
+        const rowCells: Record<number, typeof sheet.cells[string]> = {};
+        let rowHasContent = false;
+        for (let c = 0; c <= maxUsedCol; c++) {
+          const cell = sheet.cells[toCellKey(c, r)];
+          if (cell && (cell.raw !== '' || (cell.style && Object.keys(cell.style).length > 0))) {
+            rowCells[c] = cell;
+            if (cell.raw !== '') rowHasContent = true;
+          }
+        }
+        if (!rowHasContent) continue;
+
+        const keyCell = evaluateCellValue(workbook, workbook.activeSheetIndex, toCellKey(sortCol, r));
+        const strVal = String(keyCell ?? '').trim();
+        const numVal = strVal !== '' && !Number.isNaN(Number(strVal)) ? Number(strVal) : null;
+        entries.push({
+          origRow: r,
+          sortVal: numVal !== null ? numVal : strVal.toLowerCase(),
+          empty: strVal === '',
+          cells: rowCells,
+        });
+      }
+
+      entries.sort((a, b) => {
+        if (a.empty && b.empty) return 0;
+        if (a.empty) return 1;
+        if (b.empty) return -1;
+        let cmp = 0;
+        if (typeof a.sortVal === 'number' && typeof b.sortVal === 'number') {
+          cmp = a.sortVal - b.sortVal;
+        } else {
+          cmp = String(a.sortVal).localeCompare(String(b.sortVal), 'id', { numeric: true });
+        }
+        return direction === 'asc' ? cmp : -cmp;
+      });
+
+      const nextCells: typeof sheet.cells = {};
+      // Preserve header rows before startRow
+      for (const [k, v] of Object.entries(sheet.cells)) {
+        const p = parseCellKey(k);
+        if (p && p.row < startRow) {
+          nextCells[k] = v;
+        }
+      }
+      // Write sorted rows cleanly
+      entries.forEach((entry, idx) => {
+        const targetRow = startRow + idx;
+        for (const [colStr, cellData] of Object.entries(entry.cells)) {
+          nextCells[toCellKey(Number(colStr), targetRow)] = cellData;
+        }
+      });
+
+      return { ...sheet, cells: nextCells };
+    });
+  };
+
+  const findMatches = React.useMemo(() => {
+    const q = findQuery.trim().toLowerCase();
+    if (!q) return [] as string[];
+    const matched: { key: string; row: number; col: number }[] = [];
+    for (const [k, cell] of Object.entries(activeSheet.cells)) {
+      const p = parseCellKey(k);
+      if (!p) continue;
+      const rawLower = (cell.raw || '').toLowerCase();
+      const dispLower = formatCellDisplay(
+        evaluateCellValue(workbook, workbook.activeSheetIndex, k),
+        cell.style
+      ).toLowerCase();
+      if (rawLower.includes(q) || dispLower.includes(q)) {
+        matched.push({ key: k, row: p.row, col: p.col });
+      }
+    }
+    matched.sort((a, b) => (a.row !== b.row ? a.row - b.row : a.col - b.col));
+    return matched.map((m) => m.key);
+  }, [findQuery, activeSheet.cells, workbook]);
+
+  const jumpToMatch = (nextIdx: number) => {
+    if (findMatches.length === 0) return;
+    const safeIdx = ((nextIdx % findMatches.length) + findMatches.length) % findMatches.length;
+    setMatchCursor(safeIdx);
+    const key = findMatches[safeIdx];
+    setSelectedKey(key);
+    const cellEl = gridContainerRef.current?.querySelector(`[data-cell-key="${key}"]`);
+    cellEl?.scrollIntoView({ block: 'center', inline: 'center', behavior: 'smooth' });
+  };
+
+  const replaceCurrentMatch = () => {
+    if (readMode || !findQuery.trim()) return;
+    const targetKey = findMatches.length > 0 ? findMatches[matchCursor % findMatches.length] : selectedKey;
+    const cell = activeSheet.cells[targetKey];
+    if (!cell) return;
+    const escaped = findQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const updatedRaw = cell.raw.replace(new RegExp(escaped, 'i'), replaceQuery);
+    updateActiveSheet((sheet) => ({
+      ...sheet,
+      cells: {
+        ...sheet.cells,
+        [targetKey]: { ...cell, raw: updatedRaw },
+      },
+    }));
+  };
+
+  const replaceAllMatches = () => {
+    if (readMode || !findQuery.trim()) return;
+    const escaped = findQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const regex = new RegExp(escaped, 'gi');
+    updateActiveSheet((sheet) => {
+      const nextCells = { ...sheet.cells };
+      for (const [k, cell] of Object.entries(nextCells)) {
+        if (regex.test(cell.raw)) {
+          nextCells[k] = { ...cell, raw: cell.raw.replace(regex, replaceQuery) };
+        }
+      }
+      return { ...sheet, cells: nextCells };
+    });
+    setMatchCursor(0);
+  };
+
   const addSheet = () => {
     const newIndex = workbook.sheets.length;
     const newSheet: SheetData = {
@@ -257,6 +411,17 @@ export const ExcelEditor: React.FC<ExcelEditorProps> = ({
 
         <button
           type="button"
+          onClick={() => setShowFind((v) => !v)}
+          aria-label="Cari dan Ganti"
+          className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+            showFind ? 'bg-white text-emerald-800' : 'bg-white/15 active:bg-white/25'
+          }`}
+        >
+          <Search className="w-4 h-4" aria-hidden="true" />
+        </button>
+
+        <button
+          type="button"
           onClick={() => setReadMode((v) => !v)}
           className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white/15 active:bg-white/25 text-xs font-semibold shrink-0"
         >
@@ -342,6 +507,49 @@ export const ExcelEditor: React.FC<ExcelEditorProps> = ({
                   type="button"
                   onClick={() => {
                     setShowMenu(false);
+                    sortBySelectedColumn('asc');
+                  }}
+                  className="w-full min-h-[44px] flex items-center gap-2.5 px-4 py-2 text-sm text-slate-800 active:bg-slate-100"
+                >
+                  <ArrowUpAZ className="w-4 h-4 text-emerald-700" aria-hidden="true" />
+                  <span>Urutkan Kolom {colIndexToLetter(parseCellKey(selectedKey)?.col ?? 0)} (A-Z)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowMenu(false);
+                    sortBySelectedColumn('desc');
+                  }}
+                  className="w-full min-h-[44px] flex items-center gap-2.5 px-4 py-2 text-sm text-slate-800 active:bg-slate-100"
+                >
+                  <ArrowDownZA className="w-4 h-4 text-emerald-700" aria-hidden="true" />
+                  <span>Urutkan Kolom {colIndexToLetter(parseCellKey(selectedKey)?.col ?? 0)} (Z-A)</span>
+                </button>
+                <label className="w-full min-h-[40px] flex items-center justify-between px-4 py-1.5 text-xs text-slate-600">
+                  <span>Kunci Baris 1 (Header)</span>
+                  <input
+                    type="checkbox"
+                    checked={sortKeepHeader}
+                    onChange={(e) => setSortKeepHeader(e.target.checked)}
+                    className="w-4 h-4 accent-emerald-700"
+                  />
+                </label>
+                <div className="border-t border-slate-100 my-1" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowMenu(false);
+                    setShowFind(true);
+                  }}
+                  className="w-full min-h-[44px] flex items-center gap-2.5 px-4 py-2 text-sm text-slate-800 active:bg-slate-100"
+                >
+                  <Search className="w-4 h-4 text-emerald-700" aria-hidden="true" />
+                  <span>Cari &amp; Ganti</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowMenu(false);
                     insertRowAtSelection();
                   }}
                   className="w-full flex items-center gap-2.5 px-4 py-2 text-sm text-slate-700 active:bg-slate-100"
@@ -385,6 +593,83 @@ export const ExcelEditor: React.FC<ExcelEditorProps> = ({
               </>
             )}
           </div>
+        </div>
+      )}
+
+      {/* Find & Replace Bar */}
+      {showFind && (
+        <div className="no-print bg-white border-b border-slate-200 px-2.5 py-2 space-y-2 shrink-0">
+          <div className="flex items-center gap-1.5">
+            <input
+              type="text"
+              value={findQuery}
+              onChange={(e) => {
+                setFindQuery(e.target.value);
+                setMatchCursor(0);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') jumpToMatch(matchCursor + 1);
+              }}
+              placeholder="Cari teks / angka di sheet..."
+              className="flex-1 min-w-0 h-10 px-3 text-xs rounded-xl border border-slate-300"
+            />
+            <span className="text-[11px] font-bold text-slate-600 min-w-[42px] text-center">
+              {findMatches.length > 0 ? `${(matchCursor % findMatches.length) + 1}/${findMatches.length}` : '0/0'}
+            </span>
+            <button
+              type="button"
+              aria-label="Hasil sebelumnya"
+              disabled={findMatches.length === 0}
+              onClick={() => jumpToMatch(matchCursor - 1)}
+              className="w-9 h-9 rounded-lg bg-slate-100 flex items-center justify-center disabled:opacity-35"
+            >
+              <ChevronUp className="w-4 h-4" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              aria-label="Hasil berikutnya"
+              disabled={findMatches.length === 0}
+              onClick={() => jumpToMatch(matchCursor + 1)}
+              className="w-9 h-9 rounded-lg bg-slate-100 flex items-center justify-center disabled:opacity-35"
+            >
+              <ChevronDown className="w-4 h-4" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              aria-label="Tutup pencarian"
+              onClick={() => setShowFind(false)}
+              className="w-9 h-9 rounded-lg text-slate-600 flex items-center justify-center"
+            >
+              <X className="w-4 h-4" aria-hidden="true" />
+            </button>
+          </div>
+          {!readMode && (
+            <div className="flex items-center gap-1.5">
+              <input
+                type="text"
+                value={replaceQuery}
+                onChange={(e) => setReplaceQuery(e.target.value)}
+                placeholder="Ganti dengan..."
+                className="flex-1 min-w-0 h-10 px-3 text-xs rounded-xl border border-slate-300"
+              />
+              <button
+                type="button"
+                disabled={findMatches.length === 0}
+                onClick={replaceCurrentMatch}
+                className="h-10 px-3 rounded-xl bg-slate-800 text-white text-xs font-bold disabled:opacity-35"
+              >
+                Ganti
+              </button>
+              <button
+                type="button"
+                disabled={findMatches.length === 0}
+                onClick={replaceAllMatches}
+                className="h-10 px-3 rounded-xl bg-emerald-700 text-white text-xs font-bold disabled:opacity-35"
+              >
+                Semua
+              </button>
+            </div>
+          )}
         </div>
       )}
 
@@ -500,9 +785,11 @@ export const ExcelEditor: React.FC<ExcelEditorProps> = ({
                         ? 'text-right'
                         : 'text-left';
 
+                  const isMatch = findQuery.trim() !== '' && findMatches.includes(key);
                   return (
                     <td
                       key={key}
+                      data-cell-key={key}
                       onClick={() => {
                         if (editingFormula && selectedKey !== key) {
                           commitFormula();
@@ -516,7 +803,7 @@ export const ExcelEditor: React.FC<ExcelEditorProps> = ({
                         }
                       }}
                       style={{
-                        backgroundColor: style?.bg || undefined,
+                        backgroundColor: isMatch ? '#FEF08A' : style?.bg || undefined,
                         color: style?.color || '#0F172A',
                       }}
                       className={`h-9 px-2 border border-slate-200 text-xs truncate cursor-pointer select-none ${alignClass} ${
@@ -628,6 +915,19 @@ export const ExcelEditor: React.FC<ExcelEditorProps> = ({
           >
             <span className="text-xs font-extrabold underline decoration-2 decoration-emerald-600">A</span>
           </CellBtn>
+          <CellBtn
+            onClick={() => sortBySelectedColumn('asc')}
+          >
+            <ArrowUpAZ className="w-4 h-4" aria-hidden="true" />
+          </CellBtn>
+          <CellBtn
+            onClick={() => sortBySelectedColumn('desc')}
+          >
+            <ArrowDownZA className="w-4 h-4" aria-hidden="true" />
+          </CellBtn>
+
+          <div className="w-px h-5 bg-slate-200 mx-0.5 shrink-0" />
+
           <CellBtn
             onClick={() => {
               setFormulaDraft('');
