@@ -48,10 +48,10 @@ export function detectDocKind(filename: string, mimeType = ''): { kind: DocKind;
   if (lower.endsWith('.docx') || mime.includes('wordprocessingml')) {
     return { kind: 'word', extension: 'docx' };
   }
-  if (lower.endsWith('.doc') || mime === 'application/msword') {
+  if (lower.endsWith('.doc') || lower.endsWith('.rtf') || mime === 'application/msword' || mime.includes('rtf')) {
     return { kind: 'word', extension: 'docx' };
   }
-  if (lower.endsWith('.txt') || lower.endsWith('.html') || lower.endsWith('.htm') || lower.endsWith('.md')) {
+  if (lower.endsWith('.txt') || lower.endsWith('.html') || lower.endsWith('.htm') || lower.endsWith('.md') || lower.endsWith('.xml')) {
     return { kind: 'word', extension: 'docx' };
   }
   if (lower.endsWith('.xlsx') || mime.includes('spreadsheetml')) {

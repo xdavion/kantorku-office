@@ -40,9 +40,12 @@ import {
   X,
   Plus,
   Trash2,
+  SeparatorHorizontal,
+  BookOpen,
 } from 'lucide-react';
 import { OpenedDocument } from '../types/office';
 import { usePinchZoom, ZoomControls } from '../utils/usePinchZoom';
+import { WordPageBreak } from '../utils/wordPageBreak';
 
 interface WordEditorProps {
   doc: OpenedDocument;
@@ -71,6 +74,9 @@ export const WordEditor: React.FC<WordEditorProps> = ({
 }) => {
   const [readMode, setReadMode] = useState(false);
   const [zoom, setZoom] = useState(100);
+  const [pageView, setPageView] = useState(true);
+  const [fontFamily, setFontFamily] = useState<'sans' | 'serif'>('sans');
+  const [paperHeight, setPaperHeight] = useState(0);
   const [showMenu, setShowMenu] = useState(false);
   const [showColors, setShowColors] = useState(false);
   const [showFind, setShowFind] = useState(false);
@@ -80,8 +86,21 @@ export const WordEditor: React.FC<WordEditorProps> = ({
   const [titleDraft, setTitleDraft] = useState(doc.name);
   const imgInputRef = useRef<HTMLInputElement | null>(null);
   const scrollContainerRef = useRef<HTMLElement | null>(null);
+  const paperRef = useRef<HTMLDivElement | null>(null);
 
   usePinchZoom({ ref: scrollContainerRef, zoom, setZoom, min: 40, max: 200 });
+
+  useEffect(() => {
+    const el = paperRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        setPaperHeight(entry.contentRect.height || 0);
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   useEffect(() => {
     setTitleDraft(doc.name);
@@ -102,6 +121,7 @@ export const WordEditor: React.FC<WordEditorProps> = ({
       TableHeader,
       TableCell,
       Image.configure({ allowBase64: true }),
+      WordPageBreak,
       Placeholder.configure({
         placeholder: 'Mulai mengetik dokumen Anda di sini...',
       }),
@@ -118,6 +138,30 @@ export const WordEditor: React.FC<WordEditorProps> = ({
       editor.setEditable(!readMode);
     }
   }, [editor, readMode]);
+
+  const explicitBreakCount = useMemo(() => {
+    const html = doc.wordHtml || '';
+    const matches = html.match(/data-page-break="true"/gi);
+    return matches ? matches.length : 0;
+  }, [doc.wordHtml]);
+
+  const A4_PAGE_PX = 960;
+  const autoPageBreakOffsets = useMemo(() => {
+    if (!pageView || explicitBreakCount > 0 || paperHeight <= A4_PAGE_PX + 120) {
+      return [] as number[];
+    }
+    const offsets: number[] = [];
+    for (let y = A4_PAGE_PX; y < paperHeight - 80; y += A4_PAGE_PX) {
+      offsets.push(y);
+    }
+    return offsets;
+  }, [pageView, explicitBreakCount, paperHeight]);
+
+  const totalPages = useMemo(() => {
+    if (explicitBreakCount > 0) return explicitBreakCount + 1;
+    if (autoPageBreakOffsets.length > 0) return autoPageBreakOffsets.length + 1;
+    return 1;
+  }, [explicitBreakCount, autoPageBreakOffsets.length]);
 
   const stats = useMemo(() => {
     const text = editor?.getText() || '';
@@ -317,6 +361,28 @@ export const WordEditor: React.FC<WordEditorProps> = ({
               type="button"
               onClick={() => {
                 setShowMenu(false);
+                setPageView((v) => !v);
+              }}
+              className="w-full min-h-[44px] flex items-center gap-2.5 px-4 py-2.5 text-sm text-slate-700 active:bg-slate-100"
+            >
+              <BookOpen className="w-4 h-4 text-blue-600" aria-hidden="true" />
+              <span>{pageView ? 'Tata Letak Mengalir' : 'Tata Letak Halaman (A4)'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setShowMenu(false);
+                setFontFamily((f) => (f === 'sans' ? 'serif' : 'sans'));
+              }}
+              className="w-full min-h-[44px] flex items-center gap-2.5 px-4 py-2.5 text-sm text-slate-700 active:bg-slate-100"
+            >
+              <span className="w-4 text-center font-bold text-blue-600">Aa</span>
+              <span>Huruf: {fontFamily === 'sans' ? 'Sans (Jelas)' : 'Serif (Klasik)'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setShowMenu(false);
                 setShowFind((v) => !v);
               }}
               className="w-full flex items-center gap-2.5 px-4 py-2.5 text-sm text-slate-700 active:bg-slate-100"
@@ -325,7 +391,7 @@ export const WordEditor: React.FC<WordEditorProps> = ({
               <span>Cari &amp; Ganti</span>
             </button>
             <div className="border-t border-slate-100 mt-1 pt-1.5 px-4 py-1 text-[11px] text-slate-500">
-              {stats.words} kata • {stats.chars} karakter
+              {totalPages} hal • {stats.words} kata • {stats.chars} karakter
             </div>
           </div>
         </div>
@@ -385,20 +451,58 @@ export const WordEditor: React.FC<WordEditorProps> = ({
       )}
 
       {/* Zoom & Status Bar (Always available in Read & Edit Mode) */}
-      <div className="no-print bg-white border-b border-slate-200 px-3 py-1.5 flex items-center justify-between text-xs text-slate-600 shrink-0">
-        <span className="truncate">
-          {stats.words} kata • {stats.chars} karakter
-        </span>
+      <div className="no-print bg-white border-b border-slate-200 px-3 py-1.5 flex items-center justify-between gap-2 text-xs text-slate-700 shrink-0">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="font-semibold text-blue-800 bg-blue-50 border border-blue-200 px-2 py-0.5 rounded-md shrink-0">
+            {totalPages} hal
+          </span>
+          <span className="truncate text-slate-600">
+            {stats.words} kata
+          </span>
+        </div>
         <ZoomControls zoom={zoom} min={40} max={200} step={10} onChange={setZoom} />
       </div>
 
       {/* Document Page Canvas */}
-      <main ref={scrollContainerRef} className="flex-1 overflow-auto p-3 sm:p-5">
+      <main
+        ref={scrollContainerRef}
+        className={`flex-1 overflow-auto ${pageView ? 'bg-slate-300 p-3 sm:p-6' : 'bg-white p-2 sm:p-4'}`}
+      >
         <div
-          className="max-w-3xl mx-auto bg-white rounded-xl shadow-xs border border-slate-200/80 min-h-[75vh] px-5 py-6 sm:px-10 sm:py-9"
+          ref={paperRef}
+          className={
+            pageView
+              ? 'word-paper-container max-w-3xl mx-auto min-h-[82vh] px-5 py-6 sm:px-10 sm:py-10'
+              : 'max-w-3xl mx-auto bg-white min-h-[75vh] px-3 py-4 sm:px-8 sm:py-6'
+          }
           style={{ zoom: zoom / 100 }}
         >
-          <EditorContent editor={editor} className="word-prose" />
+          {pageView && (
+            <div className="no-print flex items-center justify-between text-[10px] font-semibold text-slate-400 pb-3 mb-3 border-b border-slate-100 select-none">
+              <span>Halaman 1</span>
+              <span>{fontFamily === 'sans' ? 'Sans' : 'Serif'}</span>
+            </div>
+          )}
+
+          <EditorContent
+            editor={editor}
+            className={`word-prose ${fontFamily === 'serif' ? 'word-prose-serif' : 'word-prose-sans'}`}
+          />
+
+          {/* Automatic A4 page guides for long documents without explicit Word page breaks */}
+          {pageView &&
+            autoPageBreakOffsets.map((offsetY, idx) => (
+              <div
+                key={offsetY}
+                aria-hidden="true"
+                style={{ top: `${offsetY}px` }}
+                className="no-print pointer-events-none absolute left-0 right-0 z-10 border-t-2 border-dashed border-slate-400/75"
+              >
+                <span className="absolute right-2 -top-2.5 bg-slate-100/95 text-slate-600 border border-slate-300 rounded-full px-2 py-0.5 text-[10px] font-bold leading-none shadow-2xs">
+                  Halaman {idx + 2}
+                </span>
+              </div>
+            ))}
         </div>
       </main>
 
@@ -613,6 +717,12 @@ export const WordEditor: React.FC<WordEditorProps> = ({
             label="Gambar"
           >
             <ImagePlus className="w-4 h-4" />
+          </ToolbarBtn>
+          <ToolbarBtn
+            onClick={() => editor.chain().focus().setPageBreak().run()}
+            label="Halaman Baru"
+          >
+            <SeparatorHorizontal className="w-4 h-4" />
           </ToolbarBtn>
         </div>
       )}

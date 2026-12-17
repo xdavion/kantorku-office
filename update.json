@@ -1,6 +1,6 @@
 {
-  "versionCode": 7,
-  "versionName": "1.3.0",
-  "apkUrl": "https://github.com/deathhc/kantorku-office/releases/download/v1.3.0/KantorKu-Office-v1.3.0.apk",
-  "changelog": "Pembaruan KantorKu Office v1.3.0 (Build 7):\n- Excel: Fitur Sort kolom (A-Z & Z-A) dengan kunci Baris 1 Header + Cari & Ganti (Find & Replace) lengkap navigasi hasil\n- Word: Upgrade Cari & Ganti (jumlah cocok, Ganti 1 / Semua, aman tag HTML) + tombol cepat di bar atas\n- PowerPoint: Fitur Cari & Ganti lintas semua slide\n- Beranda: Urutkan daftar dokumen (Terbaru, Nama A-Z, Nama Z-A, Ukuran)\n- Auto-Update: Fallback otomatis ke update.json jika GitHub API terkena rate-limit"
+  "versionCode": 8,
+  "versionName": "1.3.1",
+  "apkUrl": "https://github.com/deathhc/kantorku-office/releases/download/v1.3.1/KantorKu-Office-v1.3.1.apk",
+  "changelog": "Perbaikan Word Reader & Editor v1.3.1 (Build 8):\n- Tampilan jarak per halaman nyata (Page Layout A4) untuk file Word (.docx/.doc/.rtf), mendukung page break asli MS Word, panduan batas halaman otomatis, jumlah halaman di status bar, serta tombol Sisipkan Halaman Baru\n- Perbaikan teks huruf aneh / simbol Romawi tidak jelas: tambah parser asli untuk file .doc biner (Word 97-2003 OLE2), .rtf, HTML/MHTML berkedok .doc, normalisasi simbol Wingdings/Symbol, serta perbaikan pembungkus tabel responsif & pilihan huruf Sans/Serif"
 }
