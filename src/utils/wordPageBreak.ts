@@ -10,6 +10,7 @@ declare module '@tiptap/core' {
 
 export const WordPageBreak = Node.create({
   name: 'pageBreak',
+  priority: 1000,
   group: 'block',
   atom: true,
   selectable: true,
@@ -17,17 +18,18 @@ export const WordPageBreak = Node.create({
 
   parseHTML() {
     return [
-      { tag: 'hr[data-page-break="true"]' },
-      { tag: 'div[data-page-break="true"]' },
+      { tag: 'div[data-page-break="true"]', priority: 1000 },
+      { tag: 'hr[data-page-break="true"]', priority: 1000 },
     ];
   },
 
   renderHTML({ HTMLAttributes }) {
     return [
-      'hr',
+      'div',
       mergeAttributes(HTMLAttributes, {
         'data-page-break': 'true',
         class: 'word-page-break',
+        contenteditable: 'false',
       }),
     ];
   },

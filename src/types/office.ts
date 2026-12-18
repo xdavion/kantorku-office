@@ -82,6 +82,8 @@ export interface OpenedDocument {
   extension: string;
   sourceUri?: string;
   wordHtml?: string;
+  wordRawBase64?: string;
+  initialReadMode?: boolean;
   workbook?: WorkbookModel;
   presentation?: PresentationModel;
   dirty?: boolean;

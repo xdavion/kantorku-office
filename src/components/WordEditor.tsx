@@ -12,6 +12,7 @@ import TableCell from '@tiptap/extension-table-cell';
 import TableHeader from '@tiptap/extension-table-header';
 import Image from '@tiptap/extension-image';
 import Placeholder from '@tiptap/extension-placeholder';
+import { renderAsync } from 'docx-preview';
 import {
   ArrowLeft,
   Save,
@@ -46,10 +47,13 @@ import {
 import { OpenedDocument } from '../types/office';
 import { usePinchZoom, ZoomControls } from '../utils/usePinchZoom';
 import { WordPageBreak } from '../utils/wordPageBreak';
+import { base64ToUint8Array } from '../utils/fileHelpers';
+import { sanitizeRenderedDocxContainer } from '../engines/wordEngine';
 
 interface WordEditorProps {
   doc: OpenedDocument;
   onChangeHtml: (html: string) => void;
+  onSyncWordPreview: () => Promise<void>;
   onRename: (name: string) => void;
   onBack: () => void;
   onSaveLocal: () => Promise<void>;
@@ -64,6 +68,7 @@ const TEXT_COLORS = ['#0F172A', '#DC2626', '#2563EB', '#059669', '#D97706', '#7C
 export const WordEditor: React.FC<WordEditorProps> = ({
   doc,
   onChangeHtml,
+  onSyncWordPreview,
   onRename,
   onBack,
   onSaveLocal,
@@ -72,11 +77,17 @@ export const WordEditor: React.FC<WordEditorProps> = ({
   onPrint,
   saving,
 }) => {
-  const [readMode, setReadMode] = useState(false);
+  const canUseDocxPreview = Boolean(doc.wordRawBase64);
+  const [readMode, setReadMode] = useState<boolean>(() => Boolean(doc.initialReadMode && doc.wordRawBase64));
   const [zoom, setZoom] = useState(100);
+  const [previewZoom, setPreviewZoom] = useState(100);
+  const [previewFitZoom, setPreviewFitZoom] = useState(100);
+  const [previewPages, setPreviewPages] = useState(1);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewFailed, setPreviewFailed] = useState(false);
   const [pageView, setPageView] = useState(true);
   const [fontFamily, setFontFamily] = useState<'sans' | 'serif'>('sans');
-  const [paperHeight, setPaperHeight] = useState(0);
+  const [paperSize, setPaperSize] = useState({ width: 0, height: 0 });
   const [showMenu, setShowMenu] = useState(false);
   const [showColors, setShowColors] = useState(false);
   const [showFind, setShowFind] = useState(false);
@@ -84,30 +95,157 @@ export const WordEditor: React.FC<WordEditorProps> = ({
   const [replaceText, setReplaceText] = useState('');
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState(doc.name);
+
   const imgInputRef = useRef<HTMLInputElement | null>(null);
   const scrollContainerRef = useRef<HTMLElement | null>(null);
   const paperRef = useRef<HTMLDivElement | null>(null);
+  const previewBodyRef = useRef<HTMLDivElement | null>(null);
+  const previewStyleRef = useRef<HTMLDivElement | null>(null);
 
-  usePinchZoom({ ref: scrollContainerRef, zoom, setZoom, min: 40, max: 200 });
+  const usingRichPreview = readMode && canUseDocxPreview && !previewFailed;
 
-  useEffect(() => {
-    const el = paperRef.current;
-    if (!el) return;
-    const ro = new ResizeObserver((entries) => {
-      for (const entry of entries) {
-        setPaperHeight(entry.contentRect.height || 0);
-      }
-    });
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
+  usePinchZoom({
+    ref: scrollContainerRef,
+    zoom: usingRichPreview ? previewZoom : zoom,
+    setZoom: usingRichPreview ? setPreviewZoom : setZoom,
+    min: 35,
+    max: 200,
+  });
 
   useEffect(() => {
     setTitleDraft(doc.name);
   }, [doc.name]);
 
+  // Observe paper size in Edit mode for proportional A4 page guides
+  useEffect(() => {
+    const el = paperRef.current;
+    if (!el || usingRichPreview) return;
+    const ro = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        setPaperSize({
+          width: entry.contentRect.width || 0,
+          height: entry.contentRect.height || 0,
+        });
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [usingRichPreview]);
+
+  // Render true paginated MS Word pages with docx-preview in Read mode
+  useEffect(() => {
+    if (!usingRichPreview || !doc.wordRawBase64) return;
+    const bodyEl = previewBodyRef.current;
+    const styleEl = previewStyleRef.current;
+    if (!bodyEl || !styleEl) return;
+
+    let cancelled = false;
+    setPreviewLoading(true);
+    setPreviewFailed(false);
+    bodyEl.innerHTML = '';
+    styleEl.innerHTML = '';
+
+    const run = async () => {
+      try {
+        const bytes = base64ToUint8Array(doc.wordRawBase64!);
+        const arrayBuffer = bytes.buffer.slice(
+          bytes.byteOffset,
+          bytes.byteOffset + bytes.byteLength
+        ) as ArrayBuffer;
+
+        await renderAsync(arrayBuffer, bodyEl, styleEl, {
+          inWrapper: true,
+          breakPages: true,
+          ignoreLastRenderedPageBreak: false,
+          ignoreWidth: false,
+          ignoreHeight: false,
+          ignoreFonts: true,
+          renderHeaders: true,
+          renderFooters: true,
+          renderFootnotes: true,
+          renderEndnotes: true,
+          useBase64URL: true,
+          className: 'docx-page',
+        });
+
+        if (cancelled) return;
+
+        sanitizeRenderedDocxContainer(bodyEl);
+
+        const sections = Array.from(bodyEl.querySelectorAll<HTMLElement>('section.docx-page'));
+        let countedPages = Math.max(1, sections.length);
+
+        // If a single long section has no explicit/rendered breaks in the source DOCX,
+        // add clean non-intrusive visual A4 page guides so page boundaries are still clear.
+        if (sections.length === 1) {
+          const s = sections[0];
+          const w = s.offsetWidth || 794;
+          const h = s.scrollHeight || 0;
+          const pageH = Math.round(w * 1.414);
+          if (h > pageH + 100) {
+            let idx = 2;
+            for (let y = pageH; y < h - 80; y += pageH) {
+              const marker = document.createElement('div');
+              marker.style.position = 'absolute';
+              marker.style.left = '0';
+              marker.style.right = '0';
+              marker.style.top = `${y}px`;
+              marker.style.borderTop = '2px dashed rgba(100,116,139,0.75)';
+              marker.style.pointerEvents = 'none';
+              marker.style.zIndex = '10';
+              const badge = document.createElement('span');
+              badge.textContent = `Halaman ${idx}`;
+              badge.style.position = 'absolute';
+              badge.style.right = '8px';
+              badge.style.top = '-10px';
+              badge.style.background = '#f1f5f9';
+              badge.style.color = '#334155';
+              badge.style.border = '1px solid #94a3b8';
+              badge.style.borderRadius = '9999px';
+              badge.style.padding = '1px 8px';
+              badge.style.fontSize = '10px';
+              badge.style.fontWeight = '700';
+              badge.style.fontFamily = 'Roboto, Arial, sans-serif';
+              marker.appendChild(badge);
+              s.appendChild(marker);
+              idx++;
+            }
+            countedPages = idx - 1;
+          }
+        }
+
+        setPreviewPages(countedPages);
+
+        // Compute auto-fit zoom for the phone screen width
+        const viewportW = scrollContainerRef.current?.clientWidth || window.innerWidth;
+        const firstPageW = sections[0]?.offsetWidth || 794;
+        if (firstPageW > 0 && viewportW > 0) {
+          const fit = Math.max(38, Math.min(100, Math.floor(((viewportW - 24) / firstPageW) * 100)));
+          setPreviewFitZoom(fit);
+          setPreviewZoom(fit);
+        }
+      } catch (err) {
+        console.error('docx-preview render failed, falling back to HTML view:', err);
+        if (!cancelled) {
+          setPreviewFailed(true);
+        }
+      } finally {
+        if (!cancelled) {
+          setPreviewLoading(false);
+        }
+      }
+    };
+
+    run();
+    return () => {
+      cancelled = true;
+    };
+  }, [usingRichPreview, doc.wordRawBase64]);
+
+  // Register WordPageBreak BEFORE StarterKit so StarterKit's HorizontalRule never swallows page breaks
   const editor = useEditor({
     extensions: [
+      WordPageBreak,
       StarterKit.configure({
         heading: { levels: [1, 2, 3] },
       }),
@@ -121,7 +259,6 @@ export const WordEditor: React.FC<WordEditorProps> = ({
       TableHeader,
       TableCell,
       Image.configure({ allowBase64: true }),
-      WordPageBreak,
       Placeholder.configure({
         placeholder: 'Mulai mengetik dokumen Anda di sini...',
       }),
@@ -139,29 +276,44 @@ export const WordEditor: React.FC<WordEditorProps> = ({
     }
   }, [editor, readMode]);
 
+  const handleToggleReadMode = async () => {
+    if (!readMode) {
+      if (doc.dirty) {
+        await onSyncWordPreview();
+      }
+      setPreviewFailed(false);
+      setReadMode(true);
+    } else {
+      setReadMode(false);
+    }
+  };
+
   const explicitBreakCount = useMemo(() => {
     const html = doc.wordHtml || '';
     const matches = html.match(/data-page-break="true"/gi);
     return matches ? matches.length : 0;
   }, [doc.wordHtml]);
 
-  const A4_PAGE_PX = 960;
+  // Proportional A4 page height based on current paper width (297/210 = 1.414)
   const autoPageBreakOffsets = useMemo(() => {
-    if (!pageView || explicitBreakCount > 0 || paperHeight <= A4_PAGE_PX + 120) {
+    if (usingRichPreview || !pageView || explicitBreakCount > 0) {
       return [] as number[];
     }
+    const pageH = paperSize.width > 200 ? Math.round(paperSize.width * 1.414) : 560;
+    if (paperSize.height <= pageH + 100) return [] as number[];
     const offsets: number[] = [];
-    for (let y = A4_PAGE_PX; y < paperHeight - 80; y += A4_PAGE_PX) {
+    for (let y = pageH; y < paperSize.height - 60; y += pageH) {
       offsets.push(y);
     }
     return offsets;
-  }, [pageView, explicitBreakCount, paperHeight]);
+  }, [usingRichPreview, pageView, explicitBreakCount, paperSize.width, paperSize.height]);
 
   const totalPages = useMemo(() => {
+    if (usingRichPreview) return previewPages;
     if (explicitBreakCount > 0) return explicitBreakCount + 1;
     if (autoPageBreakOffsets.length > 0) return autoPageBreakOffsets.length + 1;
     return 1;
-  }, [explicitBreakCount, autoPageBreakOffsets.length]);
+  }, [usingRichPreview, previewPages, explicitBreakCount, autoPageBreakOffsets.length]);
 
   const stats = useMemo(() => {
     const text = editor?.getText() || '';
@@ -232,6 +384,14 @@ export const WordEditor: React.FC<WordEditorProps> = ({
   };
 
   const isInTable = editor?.isActive('table') ?? false;
+  const activeZoom = usingRichPreview ? previewZoom : zoom;
+  const handleZoomChange = (next: number) => {
+    if (usingRichPreview) {
+      setPreviewZoom(next === 100 && previewFitZoom < 95 ? previewFitZoom : next);
+    } else {
+      setZoom(next);
+    }
+  };
 
   return (
     <div className="flex flex-col h-full bg-slate-100">
@@ -255,7 +415,7 @@ export const WordEditor: React.FC<WordEditorProps> = ({
               onBlur={commitTitle}
               onKeyDown={(e) => e.key === 'Enter' && commitTitle()}
               autoFocus
-              className="w-full bg-blue-700 text-white text-sm font-semibold px-2 py-1 rounded-lg border border-blue-300 focus:outline-none"
+              className="w-full bg-blue-800 text-white text-sm font-semibold px-2 py-1 rounded-lg border border-blue-300 focus:outline-none"
             />
           ) : (
             <button
@@ -268,7 +428,7 @@ export const WordEditor: React.FC<WordEditorProps> = ({
                 {doc.dirty ? ' *' : ''}
               </p>
               <p className="text-[11px] text-blue-100 leading-tight">
-                Word • {readMode ? 'Mode Baca' : 'Mode Edit'}
+                Word • {readMode ? 'Mode Baca (Halaman)' : 'Mode Edit'}
               </p>
             </button>
           )}
@@ -287,8 +447,8 @@ export const WordEditor: React.FC<WordEditorProps> = ({
 
         <button
           type="button"
-          onClick={() => setReadMode((v) => !v)}
-          className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white/15 active:bg-white/25 text-xs font-semibold shrink-0"
+          onClick={handleToggleReadMode}
+          className="flex items-center gap-1 px-2.5 py-2 rounded-xl bg-white/15 active:bg-white/25 text-xs font-semibold shrink-0"
         >
           {readMode ? <Pencil className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
           <span>{readMode ? 'Edit' : 'Baca'}</span>
@@ -299,7 +459,7 @@ export const WordEditor: React.FC<WordEditorProps> = ({
           onClick={onSaveLocal}
           disabled={saving}
           aria-label="Simpan"
-          className="p-2 rounded-xl bg-white/15 active:bg-white/25 shrink-0 disabled:opacity-50"
+          className="w-10 h-10 rounded-xl bg-white/15 active:bg-white/25 flex items-center justify-center shrink-0 disabled:opacity-50"
         >
           <Save className="w-4 h-4" />
         </button>
@@ -308,7 +468,7 @@ export const WordEditor: React.FC<WordEditorProps> = ({
           type="button"
           onClick={() => setShowMenu((v) => !v)}
           aria-label="Opsi lainnya"
-          className="p-2 rounded-xl active:bg-white/15 shrink-0"
+          className="w-10 h-10 rounded-xl active:bg-white/15 flex items-center justify-center shrink-0"
         >
           <MoreVertical className="w-5 h-5" />
         </button>
@@ -321,7 +481,7 @@ export const WordEditor: React.FC<WordEditorProps> = ({
           onClick={() => setShowMenu(false)}
         >
           <div
-            className="absolute right-3 top-14 w-56 bg-white rounded-2xl shadow-2xl border border-slate-200 py-1.5 z-50"
+            className="absolute right-3 top-14 w-60 bg-white rounded-2xl shadow-2xl border border-slate-200 py-1.5 z-50"
             onClick={(e) => e.stopPropagation()}
           >
             <button
@@ -330,7 +490,7 @@ export const WordEditor: React.FC<WordEditorProps> = ({
                 setShowMenu(false);
                 onExportDevice();
               }}
-              className="w-full flex items-center gap-2.5 px-4 py-2.5 text-sm text-slate-700 active:bg-slate-100"
+              className="w-full min-h-[44px] flex items-center gap-2.5 px-4 py-2.5 text-sm text-slate-700 active:bg-slate-100"
             >
               <Download className="w-4 h-4 text-blue-600" />
               <span>Ekspor .DOCX ke HP</span>
@@ -341,7 +501,7 @@ export const WordEditor: React.FC<WordEditorProps> = ({
                 setShowMenu(false);
                 onShare();
               }}
-              className="w-full flex items-center gap-2.5 px-4 py-2.5 text-sm text-slate-700 active:bg-slate-100"
+              className="w-full min-h-[44px] flex items-center gap-2.5 px-4 py-2.5 text-sm text-slate-700 active:bg-slate-100"
             >
               <Share2 className="w-4 h-4 text-blue-600" />
               <span>Bagikan File</span>
@@ -352,40 +512,44 @@ export const WordEditor: React.FC<WordEditorProps> = ({
                 setShowMenu(false);
                 onPrint();
               }}
-              className="w-full flex items-center gap-2.5 px-4 py-2.5 text-sm text-slate-700 active:bg-slate-100"
+              className="w-full min-h-[44px] flex items-center gap-2.5 px-4 py-2.5 text-sm text-slate-700 active:bg-slate-100"
             >
               <Printer className="w-4 h-4 text-blue-600" />
               <span>Cetak / Simpan PDF</span>
             </button>
-            <button
-              type="button"
-              onClick={() => {
-                setShowMenu(false);
-                setPageView((v) => !v);
-              }}
-              className="w-full min-h-[44px] flex items-center gap-2.5 px-4 py-2.5 text-sm text-slate-700 active:bg-slate-100"
-            >
-              <BookOpen className="w-4 h-4 text-blue-600" aria-hidden="true" />
-              <span>{pageView ? 'Tata Letak Mengalir' : 'Tata Letak Halaman (A4)'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setShowMenu(false);
-                setFontFamily((f) => (f === 'sans' ? 'serif' : 'sans'));
-              }}
-              className="w-full min-h-[44px] flex items-center gap-2.5 px-4 py-2.5 text-sm text-slate-700 active:bg-slate-100"
-            >
-              <span className="w-4 text-center font-bold text-blue-600">Aa</span>
-              <span>Huruf: {fontFamily === 'sans' ? 'Sans (Jelas)' : 'Serif (Klasik)'}</span>
-            </button>
+            {!usingRichPreview && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowMenu(false);
+                    setPageView((v) => !v);
+                  }}
+                  className="w-full min-h-[44px] flex items-center gap-2.5 px-4 py-2.5 text-sm text-slate-700 active:bg-slate-100"
+                >
+                  <BookOpen className="w-4 h-4 text-blue-600" aria-hidden="true" />
+                  <span>{pageView ? 'Tata Letak Mengalir' : 'Tata Letak Halaman (A4)'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowMenu(false);
+                    setFontFamily((f) => (f === 'sans' ? 'serif' : 'sans'));
+                  }}
+                  className="w-full min-h-[44px] flex items-center gap-2.5 px-4 py-2.5 text-sm text-slate-700 active:bg-slate-100"
+                >
+                  <span className="w-4 text-center font-bold text-blue-600">Aa</span>
+                  <span>Huruf: {fontFamily === 'sans' ? 'Sans (Jelas)' : 'Serif (Klasik)'}</span>
+                </button>
+              </>
+            )}
             <button
               type="button"
               onClick={() => {
                 setShowMenu(false);
                 setShowFind((v) => !v);
               }}
-              className="w-full flex items-center gap-2.5 px-4 py-2.5 text-sm text-slate-700 active:bg-slate-100"
+              className="w-full min-h-[44px] flex items-center gap-2.5 px-4 py-2.5 text-sm text-slate-700 active:bg-slate-100"
             >
               <Search className="w-4 h-4 text-blue-600" />
               <span>Cari &amp; Ganti</span>
@@ -450,7 +614,7 @@ export const WordEditor: React.FC<WordEditorProps> = ({
         </div>
       )}
 
-      {/* Zoom & Status Bar (Always available in Read & Edit Mode) */}
+      {/* Zoom & Status Bar */}
       <div className="no-print bg-white border-b border-slate-200 px-3 py-1.5 flex items-center justify-between gap-2 text-xs text-slate-700 shrink-0">
         <div className="flex items-center gap-2 min-w-0">
           <span className="font-semibold text-blue-800 bg-blue-50 border border-blue-200 px-2 py-0.5 rounded-md shrink-0">
@@ -460,50 +624,67 @@ export const WordEditor: React.FC<WordEditorProps> = ({
             {stats.words} kata
           </span>
         </div>
-        <ZoomControls zoom={zoom} min={40} max={200} step={10} onChange={setZoom} />
+        <ZoomControls zoom={activeZoom} min={35} max={200} step={10} onChange={handleZoomChange} />
       </div>
 
       {/* Document Page Canvas */}
       <main
         ref={scrollContainerRef}
-        className={`flex-1 overflow-auto ${pageView ? 'bg-slate-300 p-3 sm:p-6' : 'bg-white p-2 sm:p-4'}`}
+        className={`flex-1 overflow-auto ${usingRichPreview || pageView ? 'bg-slate-300 p-3 sm:p-6' : 'bg-white p-2 sm:p-4'}`}
       >
-        <div
-          ref={paperRef}
-          className={
-            pageView
-              ? 'word-paper-container max-w-3xl mx-auto min-h-[82vh] px-5 py-6 sm:px-10 sm:py-10'
-              : 'max-w-3xl mx-auto bg-white min-h-[75vh] px-3 py-4 sm:px-8 sm:py-6'
-          }
-          style={{ zoom: zoom / 100 }}
-        >
-          {pageView && (
-            <div className="no-print flex items-center justify-between text-[10px] font-semibold text-slate-400 pb-3 mb-3 border-b border-slate-100 select-none">
-              <span>Halaman 1</span>
-              <span>{fontFamily === 'sans' ? 'Sans' : 'Serif'}</span>
-            </div>
-          )}
-
-          <EditorContent
-            editor={editor}
-            className={`word-prose ${fontFamily === 'serif' ? 'word-prose-serif' : 'word-prose-sans'}`}
-          />
-
-          {/* Automatic A4 page guides for long documents without explicit Word page breaks */}
-          {pageView &&
-            autoPageBreakOffsets.map((offsetY, idx) => (
-              <div
-                key={offsetY}
-                aria-hidden="true"
-                style={{ top: `${offsetY}px` }}
-                className="no-print pointer-events-none absolute left-0 right-0 z-10 border-t-2 border-dashed border-slate-400/75"
-              >
-                <span className="absolute right-2 -top-2.5 bg-slate-100/95 text-slate-600 border border-slate-300 rounded-full px-2 py-0.5 text-[10px] font-bold leading-none shadow-2xs">
-                  Halaman {idx + 2}
-                </span>
+        {usingRichPreview ? (
+          <div className="w-full min-h-full relative">
+            {previewLoading && (
+              <div className="py-12 flex items-center justify-center gap-2 text-xs font-semibold text-slate-700">
+                <div className="w-4 h-4 border-2 border-blue-700 border-t-transparent rounded-full animate-spin" />
+                <span>Menyiapkan tata letak halaman Word...</span>
               </div>
-            ))}
-        </div>
+            )}
+            <div ref={previewStyleRef} className="hidden" />
+            <div
+              ref={previewBodyRef}
+              className="docx-preview-host"
+              style={{ zoom: previewZoom / 100 }}
+            />
+          </div>
+        ) : (
+          <div
+            ref={paperRef}
+            className={
+              pageView
+                ? 'word-paper-container max-w-3xl mx-auto min-h-[82vh] px-5 py-6 sm:px-10 sm:py-10'
+                : 'max-w-3xl mx-auto bg-white min-h-[75vh] px-3 py-4 sm:px-8 sm:py-6'
+            }
+            style={{ zoom: zoom / 100 }}
+          >
+            {pageView && (
+              <div className="no-print flex items-center justify-between text-[10px] font-semibold text-slate-500 pb-3 mb-3 border-b border-slate-100 select-none">
+                <span>Halaman 1</span>
+                <span>{fontFamily === 'sans' ? 'Sans' : 'Serif'}</span>
+              </div>
+            )}
+
+            <EditorContent
+              editor={editor}
+              className={`word-prose ${fontFamily === 'serif' ? 'word-prose-serif' : 'word-prose-sans'}`}
+            />
+
+            {/* Proportional A4 page guides for long documents without explicit Word page breaks */}
+            {pageView &&
+              autoPageBreakOffsets.map((offsetY, idx) => (
+                <div
+                  key={offsetY}
+                  aria-hidden="true"
+                  style={{ top: `${offsetY}px` }}
+                  className="no-print pointer-events-none absolute left-0 right-0 z-10 border-t-2 border-dashed border-slate-400/80"
+                >
+                  <span className="absolute right-2 -top-2.5 bg-slate-100/95 text-slate-700 border border-slate-300 rounded-full px-2 py-0.5 text-[10px] font-bold leading-none shadow-2xs">
+                    Halaman {idx + 2}
+                  </span>
+                </div>
+              ))}
+          </div>
+        )}
       </main>
 
       {/* Hidden Image Input */}

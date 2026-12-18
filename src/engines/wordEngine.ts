@@ -21,7 +21,7 @@ import {
 import { base64ToUint8Array, blobToBase64 } from '../utils/fileHelpers';
 
 const PAGE_BREAK_TOKEN = '__KANTORKU_PAGE_BREAK_TOKEN__';
-const PAGE_BREAK_HTML = '<hr data-page-break="true" />';
+const PAGE_BREAK_HTML = '<div data-page-break="true" class="word-page-break"></div>';
 
 function escapeHtml(text: string): string {
   return text
@@ -67,7 +67,7 @@ const PUA_SYMBOL_MAP: Record<number, string> = {
   0xf0fe: '☑',
 };
 
-function sanitizeDocumentText(text: string): string {
+export function sanitizeDocumentText(text: string): string {
   let out = '';
   for (let i = 0; i < text.length; i++) {
     const code = text.charCodeAt(i);
@@ -89,6 +89,31 @@ function sanitizeDocumentText(text: string): string {
   return out;
 }
 
+/**
+ * Clean garbled PUA/Wingdings/Symbol glyphs and override missing Windows symbol fonts
+ * in a docx-preview rendered DOM container so text is always crisp on Android WebView.
+ */
+export function sanitizeRenderedDocxContainer(container: HTMLElement): void {
+  const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+  let node: Node | null = walker.nextNode();
+  while (node) {
+    if (node.nodeValue) {
+      const cleaned = sanitizeDocumentText(node.nodeValue);
+      if (cleaned !== node.nodeValue) {
+        node.nodeValue = cleaned;
+      }
+    }
+    node = walker.nextNode();
+  }
+
+  container.querySelectorAll<HTMLElement>('[style*="font-family"]').forEach((el) => {
+    const ff = (el.style.fontFamily || '').toLowerCase();
+    if (ff.includes('wingdings') || ff.includes('webdings') || ff.includes('symbol') || ff.includes('mt extra')) {
+      el.style.fontFamily = '"Roboto", "Noto Sans", sans-serif';
+    }
+  });
+}
+
 function sanitizeHtmlTextNodes(html: string): string {
   const parsed = new DOMParser().parseFromString(html, 'text/html');
   const walker = document.createTreeWalker(parsed.body, NodeFilter.SHOW_TEXT);
@@ -103,19 +128,20 @@ function sanitizeHtmlTextNodes(html: string): string {
 }
 
 function normalizePageBreakMarkers(html: string): string {
-  // Replace paragraph-level markers cleanly first
+  // Replace paragraph-level markers and legacy <hr data-page-break="true"> cleanly
   let cleaned = html
     .replace(
       new RegExp(`<p[^>]*>\\s*(?:<[^>]+>\\s*)*${PAGE_BREAK_TOKEN}(?:\\s*</[^>]+>)*\\s*</p>`, 'g'),
       PAGE_BREAK_HTML
     )
-    .replace(new RegExp(PAGE_BREAK_TOKEN, 'g'), '');
+    .replace(new RegExp(PAGE_BREAK_TOKEN, 'g'), '')
+    .replace(/<hr\s+[^>]*data-page-break="true"[^>]*\/?>/gi, PAGE_BREAK_HTML);
 
-  // Collapse duplicate consecutive page breaks and strip leading/trailing breaks
+  const pbPattern = '(?:<div\\s+data-page-break="true"[^>]*>\\s*</div>)';
   cleaned = cleaned
-    .replace(/(<hr\s+data-page-break="true"\s*\/?>\s*){2,}/gi, PAGE_BREAK_HTML)
-    .replace(/^(?:\s|<p>\s*(?:<br\s*\/?>)?\s*<\/p>)*<hr\s+data-page-break="true"\s*\/?>/i, '')
-    .replace(/<hr\s+data-page-break="true"\s*\/?>(?:\s|<p>\s*(?:<br\s*\/?>)?\s*<\/p>)*$/i, '');
+    .replace(new RegExp(`(${pbPattern}\\s*){2,}`, 'gi'), PAGE_BREAK_HTML)
+    .replace(new RegExp(`^(?:\\s|<p>\\s*(?:<br\\s*/?>)?\\s*</p>)*${pbPattern}`, 'i'), '')
+    .replace(new RegExp(`${pbPattern}(?:\\s|<p>\\s*(?:<br\\s*/?>)?\\s*</p>)*$`, 'i'), '');
 
   return cleaned.trim() || '<p></p>';
 }
@@ -333,10 +359,17 @@ function parseBinaryDocToHtml(bytes: Uint8Array): string | null {
       const tableBuf = new Uint8Array(tableEntry.content as Uint8Array);
       const tableView = new DataView(tableBuf.buffer, tableBuf.byteOffset, tableBuf.byteLength);
 
-      // FibRgLw97.ccpText at 0x004C; FibRgFcLcb97.fcClx at 0x01A2, lcbClx at 0x01A6
-      const ccpText = view.getUint32(0x004c, true);
-      const fcClx = view.getUint32(0x01a2, true);
-      const lcbClx = view.getUint32(0x01a6, true);
+      // Dynamically compute FIB offsets from csw and cslw (works across Word 97/2000/2002/2003)
+      const csw = view.getUint16(0x0020, true);
+      const fibRgLwStart = 0x0022 + csw * 2;
+      const cslw = fibRgLwStart + 2 <= wordBuf.length ? view.getUint16(fibRgLwStart, true) : 22;
+      const ccpTextOffset = fibRgLwStart + 2 + 3 * 4;
+      const fibRgFcLcbStart = fibRgLwStart + 2 + cslw * 4;
+      const fcClxOffset = fibRgFcLcbStart + 2 + 33 * 8;
+
+      const ccpText = ccpTextOffset + 4 <= wordBuf.length ? view.getUint32(ccpTextOffset, true) : 0;
+      const fcClx = fcClxOffset + 8 <= wordBuf.length ? view.getUint32(fcClxOffset, true) : view.getUint32(0x01a2, true);
+      const lcbClx = fcClxOffset + 8 <= wordBuf.length ? view.getUint32(fcClxOffset + 4, true) : view.getUint32(0x01a6, true);
 
       if (lcbClx > 0 && fcClx + lcbClx <= tableBuf.length) {
         let pos = fcClx;
@@ -897,7 +930,10 @@ export async function importWordFromBase64(base64: string, filename: string): Pr
     }
   }
 
-  // 7. Last resort safe UTF-8 / Windows-1252 text fallback
+  // 7. Safe fallback: avoid dumping raw binary garbage as garbled characters
+  if (isOle2Signature(bytes) || isZipSignature(bytes)) {
+    return '<p>Format dokumen biner ini tidak dapat diekstrak sepenuhnya. Coba simpan ulang dokumen sebagai .docx di Microsoft Word lalu buka kembali.</p>';
+  }
   const fallbackText = sanitizeDocumentText(decodeTextWithEncoding(bytes)).trim();
   if (fallbackText) {
     return fallbackText
@@ -907,6 +943,15 @@ export async function importWordFromBase64(base64: string, filename: string): Pr
       .join('');
   }
   return '<p></p>';
+}
+
+export function isDocxBase64(base64: string): boolean {
+  try {
+    const bytes = base64ToUint8Array(base64.slice(0, 16));
+    return isZipSignature(bytes);
+  } catch {
+    return false;
+  }
 }
 
 function rgbToHex(color: string | null | undefined): string | undefined {
@@ -1100,17 +1145,18 @@ function buildDocChildren(container: HTMLElement): (Paragraph | Table)[] {
     const el = node as HTMLElement;
     const tag = el.tagName.toLowerCase();
 
+    if (el.getAttribute('data-page-break') === 'true') {
+      children.push(new Paragraph({ children: [new PageBreak()] }));
+      return;
+    }
+
     if (tag === 'hr') {
-      if (el.getAttribute('data-page-break') === 'true') {
-        children.push(new Paragraph({ children: [new PageBreak()] }));
-      } else {
-        children.push(
-          new Paragraph({
-            border: { bottom: { style: BorderStyle.SINGLE, size: 6, color: 'CBD5E1' } },
-            spacing: { before: 120, after: 120 },
-          })
-        );
-      }
+      children.push(
+        new Paragraph({
+          border: { bottom: { style: BorderStyle.SINGLE, size: 6, color: 'CBD5E1' } },
+          spacing: { before: 120, after: 120 },
+        })
+      );
       return;
     }
 

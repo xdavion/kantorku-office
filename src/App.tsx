@@ -41,7 +41,7 @@ import {
   createBlankWorkbook,
   createSampleWordHtml,
 } from './utils/templates';
-import { exportWordToBase64, importWordFromBase64 } from './engines/wordEngine';
+import { exportWordToBase64, importWordFromBase64, isDocxBase64 } from './engines/wordEngine';
 import { exportExcelToBase64, exportSheetToCsv, importExcelFromBase64 } from './engines/excelEngine';
 import { exportPptToBase64, exportPptToPdfBase64, importPptFromBase64 } from './engines/pptEngine';
 import { HomeView } from './components/HomeView';
@@ -83,6 +83,9 @@ export const App: React.FC = () => {
 
   const serializeDocToBase64 = useCallback(async (doc: OpenedDocument): Promise<string> => {
     if (doc.kind === 'word') {
+      if (!doc.dirty && doc.wordRawBase64) {
+        return doc.wordRawBase64;
+      }
       return exportWordToBase64(doc.wordHtml || '<p></p>');
     }
     if (doc.kind === 'excel') {
@@ -105,6 +108,10 @@ export const App: React.FC = () => {
         if (detected.kind === 'word') {
           const wordHtml = await importWordFromBase64(picked.base64, picked.name);
           const cleanName = ensureExtension(picked.name.replace(/\.[^.]+$/, ''), 'docx');
+          // Preserve original .docx bytes verbatim for high-fidelity paginated docx-preview reading
+          const storedDocxBase64 = isDocxBase64(picked.base64)
+            ? picked.base64
+            : await exportWordToBase64(wordHtml);
           const nextDoc: OpenedDocument = {
             id,
             name: cleanName,
@@ -112,10 +119,11 @@ export const App: React.FC = () => {
             extension: 'docx',
             sourceUri: picked.uri || undefined,
             wordHtml,
+            wordRawBase64: storedDocxBase64,
+            initialReadMode: true,
             dirty: false,
           };
-          const outB64 = await exportWordToBase64(wordHtml);
-          await saveLocalDoc(id, cleanName, 'word', 'docx', outB64);
+          await saveLocalDoc(id, cleanName, 'word', 'docx', storedDocxBase64);
           setActiveDoc(nextDoc);
         } else if (detected.kind === 'excel') {
           const workbook = importExcelFromBase64(picked.base64, picked.name);
@@ -197,7 +205,15 @@ export const App: React.FC = () => {
       try {
         const base64 = await serializeDocToBase64(target);
         await saveLocalDoc(target.id, target.name, target.kind, target.extension, base64);
-        setActiveDoc((prev) => (prev && prev.id === target.id ? { ...prev, dirty: false } : prev));
+        setActiveDoc((prev) =>
+          prev && prev.id === target.id
+            ? {
+                ...prev,
+                dirty: false,
+                wordRawBase64: prev.kind === 'word' ? base64 : prev.wordRawBase64,
+              }
+            : prev
+        );
         await refreshDocs();
         if (!silent) showToast('Dokumen tersimpan', 'success');
       } catch (err) {
@@ -273,7 +289,11 @@ export const App: React.FC = () => {
 
       const base64 = await serializeDocToBase64(newDoc);
       await saveLocalDoc(id, defaultTitle, kind, ext, base64);
-      setActiveDoc(newDoc);
+      setActiveDoc(
+        kind === 'word'
+          ? { ...newDoc, wordRawBase64: base64, initialReadMode: false }
+          : newDoc
+      );
       await refreshDocs();
     } catch (err) {
       console.error(err);
@@ -300,6 +320,8 @@ export const App: React.FC = () => {
           kind: 'word',
           extension: 'docx',
           wordHtml,
+          wordRawBase64: isDocxBase64(base64) ? base64 : await exportWordToBase64(wordHtml),
+          initialReadMode: true,
           dirty: false,
         });
       } else if (meta.kind === 'excel') {
@@ -452,10 +474,18 @@ export const App: React.FC = () => {
         />
       ) : activeDoc.kind === 'word' ? (
         <WordEditor
+          key={activeDoc.id}
           doc={activeDoc}
           onChangeHtml={(wordHtml) =>
             setActiveDoc((prev) => (prev ? { ...prev, wordHtml, dirty: true } : prev))
           }
+          onSyncWordPreview={async () => {
+            if (!activeDoc || activeDoc.kind !== 'word') return;
+            const outB64 = await exportWordToBase64(activeDoc.wordHtml || '<p></p>');
+            setActiveDoc((prev) =>
+              prev && prev.id === activeDoc.id ? { ...prev, wordRawBase64: outB64 } : prev
+            );
+          }}
           onRename={handleRenameActive}
           onBack={handleBackToHome}
           onSaveLocal={() => handleSaveLocal()}
