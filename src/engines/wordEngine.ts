@@ -75,7 +75,7 @@ export function sanitizeDocumentText(text: string): string {
       out += PUA_SYMBOL_MAP[code] ?? '•';
       continue;
     }
-    // Skip replacement character, BOM, and non-printable control chars (keep \t, \n, \r)
+    // Skip replacement character, BOM, inline object anchors (\x01, \x08), and control chars
     if (
       code === 0xfffd ||
       code === 0xfeff ||
@@ -87,6 +87,18 @@ export function sanitizeDocumentText(text: string): string {
     out += text[i];
   }
   return out;
+}
+
+/**
+ * Detect if an already-saved local document contains raw binary .doc garbage
+ * imported by an older app version (e.g. "bjbj", "CJOJQJ", "gdpw").
+ */
+export function looksLikeCorruptedOldDocImport(text: string): boolean {
+  if (!text) return false;
+  const sample = text.slice(0, 6000);
+  const hasBjbj = /bjbj/i.test(sample.slice(0, 400));
+  const hasFkp = /CJOJQJ|a\$gdpw|mH!sH!/i.test(text);
+  return hasBjbj || hasFkp;
 }
 
 /**
@@ -344,6 +356,7 @@ function parseBinaryDocToHtml(bytes: Uint8Array): string | null {
     const wIdent = view.getUint16(0x0000, true);
     if (wIdent !== 0xa5ec && wIdent !== 0xa5dc) return null;
 
+    const nFib = view.getUint16(0x0002, true);
     const flags = view.getUint16(0x000a, true);
     const isEncrypted = (flags & 0x0100) !== 0;
     if (isEncrypted) {
@@ -351,25 +364,28 @@ function parseBinaryDocToHtml(bytes: Uint8Array): string | null {
     }
 
     const use1Table = (flags & 0x0200) !== 0;
-    const tableEntry =
-      CFB.find(container, use1Table ? '/1Table' : '/0Table') ||
-      CFB.find(container, use1Table ? '/0Table' : '/1Table');
+    const tableCandidates = [
+      CFB.find(container, use1Table ? '/1Table' : '/0Table'),
+      CFB.find(container, use1Table ? '/0Table' : '/1Table'),
+    ].filter((e): e is NonNullable<typeof e> => Boolean(e && e.content));
 
-    if (tableEntry && tableEntry.content) {
+    // Dynamically compute FIB offsets from csw and cslw (works across Word 97/2000/2002/2003)
+    const csw = view.getUint16(0x0020, true);
+    const fibRgLwStart = 0x0022 + csw * 2;
+    const cslw = fibRgLwStart + 2 <= wordBuf.length ? view.getUint16(fibRgLwStart, true) : 22;
+    const ccpTextOffset = fibRgLwStart + 2 + 3 * 4;
+    const fibRgFcLcbStart = fibRgLwStart + 2 + cslw * 4;
+    const fcClxOffset = fibRgFcLcbStart + 2 + 33 * 8;
+
+    const ccpText = ccpTextOffset + 4 <= wordBuf.length ? view.getUint32(ccpTextOffset, true) : 0;
+    const fcClx =
+      fcClxOffset + 8 <= wordBuf.length ? view.getUint32(fcClxOffset, true) : view.getUint32(0x01a2, true);
+    const lcbClx =
+      fcClxOffset + 8 <= wordBuf.length ? view.getUint32(fcClxOffset + 4, true) : view.getUint32(0x01a6, true);
+
+    for (const tableEntry of tableCandidates) {
       const tableBuf = new Uint8Array(tableEntry.content as Uint8Array);
       const tableView = new DataView(tableBuf.buffer, tableBuf.byteOffset, tableBuf.byteLength);
-
-      // Dynamically compute FIB offsets from csw and cslw (works across Word 97/2000/2002/2003)
-      const csw = view.getUint16(0x0020, true);
-      const fibRgLwStart = 0x0022 + csw * 2;
-      const cslw = fibRgLwStart + 2 <= wordBuf.length ? view.getUint16(fibRgLwStart, true) : 22;
-      const ccpTextOffset = fibRgLwStart + 2 + 3 * 4;
-      const fibRgFcLcbStart = fibRgLwStart + 2 + cslw * 4;
-      const fcClxOffset = fibRgFcLcbStart + 2 + 33 * 8;
-
-      const ccpText = ccpTextOffset + 4 <= wordBuf.length ? view.getUint32(ccpTextOffset, true) : 0;
-      const fcClx = fcClxOffset + 8 <= wordBuf.length ? view.getUint32(fcClxOffset, true) : view.getUint32(0x01a2, true);
-      const lcbClx = fcClxOffset + 8 <= wordBuf.length ? view.getUint32(fcClxOffset + 4, true) : view.getUint32(0x01a6, true);
 
       if (lcbClx > 0 && fcClx + lcbClx <= tableBuf.length) {
         let pos = fcClx;
@@ -431,14 +447,17 @@ function parseBinaryDocToHtml(bytes: Uint8Array): string | null {
       }
     }
 
-    // Secondary fallback for older Word 6/95 .doc: read fcMin..fcMac directly
-    const fcMin = view.getUint32(0x0018, true);
-    const fcMac = view.getUint32(0x001c, true);
-    if (fcMac > fcMin && fcMac <= wordBuf.length) {
-      const slice = wordBuf.subarray(fcMin, fcMac);
-      const raw = decodeCp1252(slice);
-      if (raw.trim().length > 0) {
-        return convertBinaryWordTextToHtml(raw);
+    // Only use fcMin..fcMac direct text slice for genuinely old Word 6/95 files (nFib < 0x00C0).
+    // In Word 97-2003 (nFib >= 0x00C0), 0x0018 is lKey (0) and 0x001C is NOT fcMac!
+    if (nFib < 0x00c0) {
+      const fcMin = view.getUint32(0x0018, true);
+      const fcMac = view.getUint32(0x001c, true);
+      if (fcMin >= 0x100 && fcMac > fcMin && fcMac <= wordBuf.length) {
+        const slice = wordBuf.subarray(fcMin, fcMac);
+        const raw = decodeCp1252(slice);
+        if (raw.trim().length > 0) {
+          return convertBinaryWordTextToHtml(raw);
+        }
       }
     }
   } catch {

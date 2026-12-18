@@ -486,6 +486,7 @@ export const App: React.FC = () => {
               prev && prev.id === activeDoc.id ? { ...prev, wordRawBase64: outB64 } : prev
             );
           }}
+          onOpenFromDevice={handleOpenFromDevice}
           onRename={handleRenameActive}
           onBack={handleBackToHome}
           onSaveLocal={() => handleSaveLocal()}

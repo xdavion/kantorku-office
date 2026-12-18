@@ -43,17 +43,20 @@ import {
   Trash2,
   SeparatorHorizontal,
   BookOpen,
+  AlertTriangle,
+  FolderOpen,
 } from 'lucide-react';
 import { OpenedDocument } from '../types/office';
 import { usePinchZoom, ZoomControls } from '../utils/usePinchZoom';
 import { WordPageBreak } from '../utils/wordPageBreak';
 import { base64ToUint8Array } from '../utils/fileHelpers';
-import { sanitizeRenderedDocxContainer } from '../engines/wordEngine';
+import { looksLikeCorruptedOldDocImport, sanitizeRenderedDocxContainer } from '../engines/wordEngine';
 
 interface WordEditorProps {
   doc: OpenedDocument;
   onChangeHtml: (html: string) => void;
   onSyncWordPreview: () => Promise<void>;
+  onOpenFromDevice: () => void;
   onRename: (name: string) => void;
   onBack: () => void;
   onSaveLocal: () => Promise<void>;
@@ -69,6 +72,7 @@ export const WordEditor: React.FC<WordEditorProps> = ({
   doc,
   onChangeHtml,
   onSyncWordPreview,
+  onOpenFromDevice,
   onRename,
   onBack,
   onSaveLocal,
@@ -172,53 +176,76 @@ export const WordEditor: React.FC<WordEditorProps> = ({
 
         sanitizeRenderedDocxContainer(bodyEl);
 
-        const sections = Array.from(bodyEl.querySelectorAll<HTMLElement>('section.docx-page'));
-        let countedPages = Math.max(1, sections.length);
+        // Split any single tall section (from docs without explicit Word page breaks)
+        // into distinct A4 paper <section class="docx-page"> sheets with real gaps between pages!
+        const initialSections = Array.from(bodyEl.querySelectorAll<HTMLElement>('section.docx-page'));
+        for (const section of initialSections) {
+          const cs = window.getComputedStyle(section);
+          const secW = section.offsetWidth || 794;
+          const minH = parseFloat(cs.minHeight) || 0;
+          const targetPageH = minH >= 600 ? Math.round(minH) : Math.round(secW * 1.414);
+          const padTop = parseFloat(cs.paddingTop) || 64;
+          const padBottom = parseFloat(cs.paddingBottom) || 64;
+          const contentBudget = Math.max(420, targetPageH - padTop - padBottom);
 
-        // If a single long section has no explicit/rendered breaks in the source DOCX,
-        // add clean non-intrusive visual A4 page guides so page boundaries are still clear.
-        if (sections.length === 1) {
-          const s = sections[0];
-          const w = s.offsetWidth || 794;
-          const h = s.scrollHeight || 0;
-          const pageH = Math.round(w * 1.414);
-          if (h > pageH + 100) {
-            let idx = 2;
-            for (let y = pageH; y < h - 80; y += pageH) {
-              const marker = document.createElement('div');
-              marker.style.position = 'absolute';
-              marker.style.left = '0';
-              marker.style.right = '0';
-              marker.style.top = `${y}px`;
-              marker.style.borderTop = '2px dashed rgba(100,116,139,0.75)';
-              marker.style.pointerEvents = 'none';
-              marker.style.zIndex = '10';
-              const badge = document.createElement('span');
-              badge.textContent = `Halaman ${idx}`;
-              badge.style.position = 'absolute';
-              badge.style.right = '8px';
-              badge.style.top = '-10px';
-              badge.style.background = '#f1f5f9';
-              badge.style.color = '#334155';
-              badge.style.border = '1px solid #94a3b8';
-              badge.style.borderRadius = '9999px';
-              badge.style.padding = '1px 8px';
-              badge.style.fontSize = '10px';
-              badge.style.fontWeight = '700';
-              badge.style.fontFamily = 'Roboto, Arial, sans-serif';
-              marker.appendChild(badge);
-              s.appendChild(marker);
-              idx++;
+          if (section.scrollHeight <= targetPageH + 40) continue;
+
+          const article = section.querySelector<HTMLElement>('article') || section;
+          const children = Array.from(article.children) as HTMLElement[];
+          if (children.length <= 1) continue;
+
+          // Measure each child block's rendered outer height before moving nodes
+          const childHeights = children.map((el) => {
+            const elStyle = window.getComputedStyle(el);
+            const mt = parseFloat(elStyle.marginTop) || 0;
+            const mb = parseFloat(elStyle.marginBottom) || 0;
+            return el.getBoundingClientRect().height + mt + mb;
+          });
+
+          const groups: HTMLElement[][] = [[]];
+          let accH = 0;
+          children.forEach((child, idx) => {
+            const h = childHeights[idx] || 20;
+            if (groups[groups.length - 1].length > 0 && accH + h > contentBudget) {
+              groups.push([child]);
+              accH = h;
+            } else {
+              groups[groups.length - 1].push(child);
+              accH += h;
             }
-            countedPages = idx - 1;
+          });
+
+          if (groups.length > 1 && section.parentNode) {
+            const parent = section.parentNode;
+            const nextSibling = section.nextSibling;
+
+            // Keep group[0] in original section
+            article.innerHTML = '';
+            groups[0].forEach((node) => article.appendChild(node));
+            section.style.minHeight = `${targetPageH}px`;
+
+            // Create real separate paper sheets for groups 1..N
+            for (let g = 1; g < groups.length; g++) {
+              const newSec = section.cloneNode(false) as HTMLElement;
+              newSec.style.minHeight = `${targetPageH}px`;
+              if (article !== section) {
+                const newArticle = article.cloneNode(false) as HTMLElement;
+                groups[g].forEach((node) => newArticle.appendChild(node));
+                newSec.appendChild(newArticle);
+              } else {
+                groups[g].forEach((node) => newSec.appendChild(node));
+              }
+              parent.insertBefore(newSec, nextSibling);
+            }
           }
         }
 
-        setPreviewPages(countedPages);
+        const finalSections = Array.from(bodyEl.querySelectorAll<HTMLElement>('section.docx-page'));
+        setPreviewPages(Math.max(1, finalSections.length));
 
         // Compute auto-fit zoom for the phone screen width
         const viewportW = scrollContainerRef.current?.clientWidth || window.innerWidth;
-        const firstPageW = sections[0]?.offsetWidth || 794;
+        const firstPageW = finalSections[0]?.offsetWidth || 794;
         if (firstPageW > 0 && viewportW > 0) {
           const fit = Math.max(38, Math.min(100, Math.floor(((viewportW - 24) / firstPageW) * 100)));
           setPreviewFitZoom(fit);
@@ -318,7 +345,7 @@ export const WordEditor: React.FC<WordEditorProps> = ({
   const stats = useMemo(() => {
     const text = editor?.getText() || '';
     const words = text.trim() ? text.trim().split(/\s+/).length : 0;
-    return { words, chars: text.length };
+    return { words, chars: text.length, isCorruptedOldCopy: looksLikeCorruptedOldDocImport(text) };
   }, [doc.wordHtml, editor]);
 
   const handleInsertImage = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -626,6 +653,26 @@ export const WordEditor: React.FC<WordEditorProps> = ({
         </div>
         <ZoomControls zoom={activeZoom} min={35} max={200} step={10} onChange={handleZoomChange} />
       </div>
+
+      {/* Warning banner when user opens a legacy corrupted .doc copy saved by an older version */}
+      {stats.isCorruptedOldCopy && (
+        <div className="no-print bg-amber-50 border-b border-amber-300 px-3 py-2.5 flex items-center justify-between gap-2.5 shrink-0">
+          <div className="flex items-start gap-2 min-w-0">
+            <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" aria-hidden="true" />
+            <p className="text-xs text-amber-950 leading-snug">
+              <strong>Salinan lama terdeteksi:</strong> File ini dulu tersimpan oleh versi lama sebelum perbaikan parser .doc. Buka ulang file aslinya dari HP agar teks bersih dan halaman terpisah rapi.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onOpenFromDevice}
+            className="min-h-[38px] px-3 py-1.5 rounded-xl bg-amber-700 active:bg-amber-800 text-white text-xs font-bold flex items-center gap-1.5 shrink-0"
+          >
+            <FolderOpen className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Buka Asli</span>
+          </button>
+        </div>
+      )}
 
       {/* Document Page Canvas */}
       <main
