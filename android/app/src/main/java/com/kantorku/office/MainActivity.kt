@@ -176,6 +176,24 @@ class MainActivity : AppCompatActivity() {
                     return assetLoader.shouldInterceptRequest(request.url)
                 }
 
+                override fun shouldOverrideUrlLoading(
+                    view: WebView?,
+                    request: WebResourceRequest?
+                ): Boolean {
+                    val uri = request?.url ?: return false
+                    if (uri.host != "appassets.androidplatform.net" &&
+                        (uri.scheme == "http" || uri.scheme == "https")
+                    ) {
+                        return try {
+                            startActivity(Intent(Intent.ACTION_VIEW, uri))
+                            true
+                        } catch (_: Exception) {
+                            false
+                        }
+                    }
+                    return false
+                }
+
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
                     pageReady = true

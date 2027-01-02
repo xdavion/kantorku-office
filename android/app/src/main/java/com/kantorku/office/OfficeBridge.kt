@@ -137,6 +137,21 @@ class OfficeBridge(
     }
 
     @JavascriptInterface
+    fun openExternalUrl(url: String) {
+        activity.runOnUiThread {
+            try {
+                val uri = Uri.parse(url.trim())
+                val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                activity.startActivity(intent)
+            } catch (_: Exception) {
+                // ignore malformed url or missing browser
+            }
+        }
+    }
+
+    @JavascriptInterface
     fun exitApp() {
         activity.runOnUiThread {
             activity.finish()

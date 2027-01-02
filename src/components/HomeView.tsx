@@ -20,6 +20,7 @@ import { DocKind, StoredDocMeta } from '../types/office';
 import { UpdateCheckResult } from '../bridge/nativeBridge';
 import { formatBytes, formatRelativeTime } from '../utils/fileHelpers';
 import { BrandMark } from './AboutModal';
+import { DeveloperFooter } from './DeveloperFooter';
 
 interface HomeViewProps {
   docs: StoredDocMeta[];
@@ -446,6 +447,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
             </div>
           )}
         </section>
+
+        <div className="pb-4">
+          <DeveloperFooter dark={dark} compact />
+        </div>
       </main>
 
       {/* Document Action Sheet */}

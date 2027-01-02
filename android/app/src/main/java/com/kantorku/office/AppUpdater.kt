@@ -27,7 +27,7 @@ object AppUpdater {
             context.packageManager.getPackageInfo(pkg, 0)
         }
         val versionCode = PackageInfoCompat.getLongVersionCode(pInfo)
-        val versionName = pInfo.versionName ?: "1.1.0"
+        val versionName = pInfo.versionName ?: "1.4.2"
         return JSONObject().apply {
             put("versionName", versionName)
             put("versionCode", versionCode)
@@ -120,7 +120,7 @@ object AppUpdater {
                 val json = JSONObject(body)
                 val infoObj = JSONObject(getAppInfoJson(context))
                 val currentCode = infoObj.optLong("versionCode", 1L)
-                val currentName = infoObj.optString("versionName", "1.1.0")
+                val currentName = infoObj.optString("versionName", "1.4.2")
 
                 var remoteVersionName = json.optString("versionName", "")
                 var remoteVersionCode = json.optLong("versionCode", 0L)

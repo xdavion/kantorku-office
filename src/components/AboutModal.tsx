@@ -23,6 +23,7 @@ import {
   pickAndInstallLocalApk,
   saveUpdateSettings,
 } from '../bridge/nativeBridge';
+import { DeveloperFooter } from './DeveloperFooter';
 
 interface AboutModalProps {
   dark: boolean;
@@ -446,6 +447,8 @@ export const AboutModal: React.FC<AboutModalProps> = ({
             </div>
           </div>
         </section>
+
+        <DeveloperFooter dark={dark} versionName={appInfo.versionName} />
       </main>
     </div>
   );

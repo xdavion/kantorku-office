@@ -1,6 +1,6 @@
 {
-  "versionCode": 10,
-  "versionName": "1.4.1",
-  "apkUrl": "https://github.com/xdavion/kantorku-office/releases/download/v1.4.1/KantorKu-Office-v1.4.1.apk",
-  "changelog": "Perbaikan Kritis Word .doc & Halaman Terpisah v1.4.1 (Build 10):\n- Fix total teks biner sampah (bjbj / CJOJQJ / gdpw / FILENAME) pada file .doc Word 97-2003 dengan menonaktifkan fallback fcMin/fcMac yang salah untuk Word 97-2003 dan membatasi bacaan hanya ke Piece Table ccpText\n- Pemisahan halaman nyata (Multi-Sheet A4) di Mode Baca: bahkan dokumen tanpa manual page break kini dipecah otomatis menjadi lembar kertas Halaman 1, celah abu-abu 24px, Halaman 2, dst. (bukan lagi garis putus-putus)\n- Deteksi otomatis salinan lama yang dulu terlanjur tersimpan rusak dengan tombol cepat Buka Asli"
+  "versionCode": 11,
+  "versionName": "1.4.2",
+  "apkUrl": "https://github.com/xdavion/kantorku-office/releases/download/v1.4.2/KantorKu-Office-v1.4.2.apk",
+  "changelog": "Pembaruan KantorKu Office v1.4.2 (Build 11):\n- Menambahkan lisensi open-source MIT License\n- Menambahkan footer kredit pengembang xdavion dengan foto avatar mini dan tautan GitHub di halaman Beranda & Tentang Aplikasi\n- Dukungan buka tautan eksternal langsung ke browser perangkat dari aplikasi Android"
 }

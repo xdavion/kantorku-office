@@ -50,6 +50,7 @@ interface AndroidOfficeInterface {
   downloadAndInstallUpdate(requestId: string, apkUrl: string): void;
   pickAndInstallLocalApk(requestId: string): void;
   setSystemBarColors(statusHex: string, navHex: string, lightNavIcons: boolean): void;
+  openExternalUrl?(url: string): void;
   exitApp(): void;
 }
 
@@ -140,8 +141,8 @@ export function getAppInfo(): AppInfo {
     }
   }
   return {
-    versionName: '1.1.0',
-    versionCode: 4,
+    versionName: '1.4.2',
+    versionCode: 11,
     packageName: 'com.kantorku.office',
     androidSdk: 0,
   };
@@ -473,6 +474,14 @@ export function setSystemBarColors(
   if (isNativeAndroid()) {
     window.AndroidOffice!.setSystemBarColors(statusHex, navHex, lightNavIcons);
   }
+}
+
+export function openExternalUrl(url: string): void {
+  if (isNativeAndroid() && typeof window.AndroidOffice?.openExternalUrl === 'function') {
+    window.AndroidOffice.openExternalUrl(url);
+    return;
+  }
+  window.open(url, '_blank', 'noopener,noreferrer');
 }
 
 export function exitApp(): void {
